@@ -1,17 +1,30 @@
-const CACHE_NAME = "knowledge-discord-v169";
+const CACHE_NAME = "knowledge-discord-v172";
 const APP_SHELL = [
     "./",
     "./index.html",
-    "./style.css?v=169",
-    "./db.js?v=169",
-    "./app.js?v=169"
+    "./style.css?v=172",
+    "./db.js?v=172",
+    "./app.js?v=172"
 ];
 
 self.addEventListener("install", (event) => {
     event.waitUntil(
-        caches.open(CACHE_NAME)
-            .then((cache) => cache.addAll(APP_SHELL))
-            .then(() => self.skipWaiting())
+        (async () => {
+            // Never install a new cache containing an older launch page.
+            const fetched = await Promise.all(APP_SHELL.map(async (path) => {
+                const request = new Request(new URL(path, self.registration.scope), { cache: "no-store" });
+                const response = await fetch(request);
+                if (!response.ok) throw new Error(`App update could not fetch ${path}`);
+                if (path === "./" || path === "./index.html") {
+                    const html = await response.clone().text();
+                    if (!/app\.js\?v=172/.test(html)) throw new Error("The updated launch page is not available yet.");
+                }
+                return [request, response];
+            }));
+            const cache = await caches.open(CACHE_NAME);
+            await Promise.all(fetched.map(([request, response]) => cache.put(request, response)));
+            await self.skipWaiting();
+        })()
     );
 });
 
