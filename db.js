@@ -1,6 +1,11 @@
 const DB_NAME = "knowledgeDiscord";
 const DB_VERSION = 4;
 const STRUCTURE_ID = "main";
+// A repair writes to a separate record, leaving the original untouched for recovery.
+const REPAIRED_STRUCTURE_ID = "main-v171";
+let activeStructureId = STRUCTURE_ID;
+let structureWriteQueue = Promise.resolve();
+const recoveredDraftDataUrls = new WeakMap();
 
 let db;
 // Keep writes for a channel in order.  A mobile browser can start several
@@ -94,13 +99,67 @@ async function loadStructure() {
 
     const tx = db.transaction("structure", "readonly");
     const store = tx.objectStore("structure");
-    const record = await requestToPromise(store.get(STRUCTURE_ID));
-
-    return record?.data || null;
+    const [repaired, original] = await Promise.all([requestToPromise(store.get(REPAIRED_STRUCTURE_ID)), requestToPromise(store.get(STRUCTURE_ID))]);
+    activeStructureId = repaired?.data ? REPAIRED_STRUCTURE_ID : STRUCTURE_ID;
+    return repaired?.data || original?.data || null;
 }
 
-async function saveStructure(data) {
+// Earlier builds accidentally embedded copies of saved censored messages in
+// draft statistics. Some WebKit File handles become unreadable later, causing
+// unrelated structure writes to fail. Replace only the duplicated attachment's
+// binary with a verified copy from the authoritative saved message; never
+// mutate the original object or remove its on-disk structure record.
+async function prepareDraftHistoryForStorage(data) {
+    const history = data?.settings?.draftHistory;
+    if (!Array.isArray(history)) return { data, repaired: false };
+    let changed = false;
+    const nextHistory = history.slice();
+    for (let d = 0; d < history.length; d++) {
+        const draft = history[d]; if (!Array.isArray(draft?.censorResults)) continue;
+        let nextResults = null;
+        for (let r = 0; r < draft.censorResults.length; r++) {
+            const result = draft.censorResults[r], message = result?.copiedMessage;
+            if (!Array.isArray(message?.attachments)) continue;
+            let nextAttachments = null;
+            for (let a = 0; a < message.attachments.length; a++) {
+                const attachment = message.attachments[a];
+                if (!(typeof Blob !== "undefined" && attachment?.blob instanceof Blob)) continue;
+                let dataUrl = recoveredDraftDataUrls.get(attachment.blob);
+                if (!dataUrl) {
+                    if (!message.id || !attachment.id) throw new Error("Cannot safely repair a draft copy without its saved message and attachment IDs. No history was changed.");
+                    const located = await getMessageLocation(message.id, result.destinationChannelId || null);
+                    const saved = located?.message?.attachments?.find((item) => item?.id === attachment.id);
+                    const source = saved?.blob;
+                    if (!(source instanceof Blob) || source.size !== attachment.blob.size || String(source.type || "").toLowerCase() !== String(attachment.blob.type || "").toLowerCase()) throw new Error("Cannot safely verify a saved draft photo copy. No history was changed.");
+                    if (source.size > 5 * 1024 * 1024) throw new Error("A saved draft photo copy is too large to repair safely on this device. No history was changed.");
+                    let bytes; try { bytes = new Uint8Array(await source.arrayBuffer()); } catch (_) { throw new Error("A separately saved draft photo copy could not be read. No history was changed."); }
+                    if (bytes.length !== source.size) throw new Error("A saved draft photo copy was incomplete. No history was changed.");
+                    let encoded = ""; const chunkSize = 24576;
+                    for (let i = 0; i < bytes.length; i += chunkSize) { const chunk = bytes.subarray(i, i + chunkSize); let binary = ""; for (let j = 0; j < chunk.length; j++) binary += String.fromCharCode(chunk[j]); encoded += btoa(binary); }
+                    dataUrl = `data:${source.type || "application/octet-stream"};base64,${encoded}`;
+                    recoveredDraftDataUrls.set(attachment.blob, dataUrl);
+                }
+                const replacement = { ...attachment, dataUrl }; delete replacement.blob;
+                nextAttachments ||= message.attachments.slice(); nextAttachments[a] = replacement;
+            }
+            if (nextAttachments) {
+                nextResults ||= draft.censorResults.slice();
+                nextResults[r] = { ...result, copiedMessage: { ...message, attachments: nextAttachments } };
+            }
+        }
+        if (nextResults) { nextHistory[d] = { ...draft, censorResults: nextResults }; changed = true; }
+    }
+    return changed ? { data: { ...data, settings: { ...data.settings, draftHistory: nextHistory } }, repaired: true } : { data, repaired: false };
+}
+
+function saveStructure(data) {
+    const write = structureWriteQueue.catch(() => {}).then(() => saveStructureSerialized(data));
+    structureWriteQueue = write; return write;
+}
+async function saveStructureSerialized(data) {
     ensureDB();
+    const prepared = await prepareDraftHistoryForStorage(data);
+    const targetId = prepared.repaired ? REPAIRED_STRUCTURE_ID : activeStructureId;
     // A request error can bubble before tx.error is populated. Waiting for
     // abort preserves the real cause and confirms that nothing was committed.
     await new Promise((resolve, reject) => {
@@ -116,13 +175,14 @@ async function saveStructure(data) {
             tx.oncomplete = () => resolve();
             tx.onerror = (event) => { requestError ||= event?.target?.error || tx.error || null; };
             tx.onabort = () => reject(describeFailure(requestError || tx.error, true));
-            const request = tx.objectStore("structure").put({ id: STRUCTURE_ID, data });
+            const request = tx.objectStore("structure").put({ id: targetId, data: prepared.data });
             request.onerror = () => { requestError ||= request.error || null; };
         } catch (error) {
             if (tx) { try { tx.abort(); } catch (_) { /* already inactive */ } }
             reject(describeFailure(error, false));
         }
     });
+    activeStructureId = targetId;
 }
 
 // The original channel-bundle store is deliberately retained during the
