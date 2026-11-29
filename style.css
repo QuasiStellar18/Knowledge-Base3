@@ -7844,6 +7844,21 @@ body.auction-club :is(.auctionOwnerPage, .auctionExtraPage, .auctionDinner, .auc
 .localAudioTime { grid-column: 4; grid-row: 2; }
 @media (max-width: 520px) { .audioSettingsPage { padding: 12px 10px 100px; } .localAudioSessionBar { gap: 3px 5px; padding-inline: 8px; } .localAudioSessionBar button { min-width: 48px; padding-inline: 7px; } }
 body.audioViewOpen #input-bar, body.audioViewOpen .searchWrap, body.audioViewOpen #mobileRandomBtn, body.audioViewOpen #mobileAddImageBtn { display: none !important; }
+.audioClipCard { max-height: 85vh; overflow-y: auto; }
+.audioClipCard label { display: grid; gap: 5px; margin: 10px 0; }
+.audioClipCard input { width: 100%; min-height: 44px; font-size: 16px; }
+.audioClipList { display: grid; gap: 10px; margin: 12px 0; }
+.audioClipRow { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 12px; border-radius: 12px; background: #ffffff10; }
+.audioClipRow strong, .audioClipRow small { flex-basis: 100%; overflow-wrap: anywhere; }
+.localAudioSessionBar { grid-template-columns: minmax(0, 1fr) repeat(5, auto); }
+.localAudioProgress { grid-column: 1 / 6; }
+.localAudioTime { grid-column: 6; }
+.localAudioSkip { min-width: 40px !important; }
+.localAudioSessionBar { grid-template-columns: minmax(0, 1fr) repeat(6, auto); }
+.localAudioProgress { grid-column: 1 / 7; }
+.localAudioTime { grid-column: 7; }
+.localAudioMark { font-size: 11px; white-space: nowrap; }
+@media (max-width: 520px) { .localAudioSessionBar button { min-width: 38px; padding-inline: 4px; font-size: 12px; } }
 
 /* Rounded, palette-aware controls. Photo tiles and specialized game artwork keep
    their own styling; these are defaults and navigation surfaces, not overlays. */
@@ -7909,3 +7924,36 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .localAudioSessionBar button { border-radius: 12px; }
 :is(button.danger, .iconButton.danger, .categoryTool.danger, .channelTool.danger) { color: #ffd5dc; }
 @media (prefers-reduced-motion: reduce) { button:not(:disabled):active { transform: none; } }
+
+/* Pink listening home: large covers with horizontally scrollable shelves. */
+.audioHome { max-width: 1200px; margin: 0 auto; padding: 14px 14px 110px; border-radius: 20px; color: #fff4fa; background: linear-gradient(180deg, #401b34 0, #1b111c 480px); }
+.audioHomeHeader { padding: clamp(22px, 4vw, 42px); border-radius: 18px; background: radial-gradient(circle at 80% 0, #e47eafaa, transparent 45%), linear-gradient(135deg, #873b68, #33172c); }
+.audioHomeEyebrow { color: #ffcee2; font-size: .7rem; font-weight: 800; letter-spacing: .15em; }
+.audioHomeHeader h2 { margin: 9px 0; font-size: clamp(1.8rem, 5vw, 3.1rem); }
+.audioHomeHeader p { max-width: 38rem; line-height: 1.5; color: #f7d7e7; }
+.audioHomeActions, .audioHomeTabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.audioHome button { min-height: 44px; border-radius: 12px; color: #fff4fa; }
+.audioHomeActions button, .audioHomeTabs button, .audioHomeSectionTitle button { padding: 9px 14px; border: 1px solid #bb779c; background: #66334f; }
+.audioHomeActions button:first-child, .audioHomeTabs button[aria-selected="true"] { background: #efadd0; color: #2c1322; border-color: #efadd0; }
+.audioHomeTabs { margin: 18px 0 10px; }
+.audioHomeTabs button { border-radius: 999px; }
+.audioHomeNotice { padding: 12px 14px; border-radius: 12px; color: #f6d9e8; background: #543548; line-height: 1.4; }
+.audioHomeSection { margin: 24px 0; }
+.audioHomeSectionTitle { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.audioHomeSectionTitle h3 { margin: 0; font-size: 1.2rem; }
+.audioHomeShelf { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(145px, 180px); gap: 10px; overflow-x: auto; overscroll-behavior-x: contain; padding: 2px 2px 10px; }
+.audioHomeShelf > p { grid-column: 1 / -1; min-width: 260px; color: #dfbccc; }
+.audioHomeCard { min-width: 0; padding: 10px; text-align: left; background: #ffffff0d; border: 1px solid #ffffff10; }
+.audioHomeCard:hover, .audioHomeCard:focus-visible { background: #ffffff1c; }
+.audioHomeArt { display: grid; place-items: center; width: 100%; aspect-ratio: 1; overflow: hidden; border-radius: 10px; background: linear-gradient(135deg, #dd81b4, #7e4e83 65%, #55335f); color: #fff1f8; font-size: 3rem; }
+.audioHomeArt img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.audioHomeCard strong, .audioHomeCard small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.audioHomeCard strong { margin-top: 10px; }
+.audioHomeCard small { margin-top: 3px; color: #dab9ca; }
+.audioHomeBack { display: block; margin-bottom: 14px !important; }
+@media (max-width: 520px) { .audioHome { padding: 10px 10px 100px; } .audioHomeHeader { padding: 20px; } .audioHomeShelf { grid-auto-columns: 145px; } .audioHomeActions button { flex: 1 1 42%; } }
+.audioHiddenToggle { display: inline-flex; align-items: center; gap: 7px; color: #f5d9e8; margin: 6px 0; }
+.audioReactionPicker { border-radius: 10px; padding: 5px; background: #ffffff0c; }
+.audioReactionPicker summary { cursor: pointer; padding: 8px; }
+.audioReactionPicker button { min-width: 42px; min-height: 42px; margin: 3px; }
+.audioReactionPicker button[aria-pressed="true"] { outline: 2px solid #f3add2; }
