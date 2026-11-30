@@ -56,6 +56,9 @@ const DEFAULT_STRUCTURE = {
         auctionHistory: [],
         auctionTrades: [],
         auctionBlackHearts: [],
+        auctionFlamingHearts: [],
+        auctionFlamingRewards: [],
+        auctionFlamingReactions: {},
         auctionValueHistory: [],
         allowAuctionBotTrades: false,
         auctionBalances: {},
@@ -78,8 +81,10 @@ const UNLOCK_SESSION_KEY = "knowledgeDiscordUnlocked";
 const MAX_LOCAL_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_LOCAL_IMAGES_PER_SEND = 12;
 const IMAGE_DRAFT_WHEEL_SPIN_MS = 1800;
-const APP_BUILD_VERSION = "176";
+const APP_BUILD_VERSION = "179";
 const AUCTION_BLACK_HEART = "🖤";
+const AUCTION_FLAMING_HEART = "❤️‍🔥";
+const FLAMING_HEART_REACTION_CASH = 100;
 const AUCTION_HEART_ESCROW = "black-heart-escrow";
 const TOURNAMENT_SIZES = [4, 8, 16, 32, 64, 128, 256];
 
@@ -277,6 +282,7 @@ async function initApp() {
         console.log("initApp: structure loaded", !!savedStructure);
 
         state.structure = normalizeStructure(savedStructure);
+        const recordedFlamingOwnership = migrateFlamingHeartOwnership(state.structure.settings);
         const createdAdventureServer = ensureAdventureServer();
         const createdInbox = ensureInboxChannel();
         const createdDraftGallery = ensureDraftGalleryFolder();
@@ -288,7 +294,7 @@ async function initApp() {
         selectInitialChannel();
         hydrateSettingsControls();
         state.ready = true;
-        if (createdInbox || createdAdventureServer || createdDraftGallery || createdMuseum || optedOutOfLegacyReset) {
+        if (createdInbox || createdAdventureServer || createdDraftGallery || createdMuseum || optedOutOfLegacyReset || recordedFlamingOwnership) {
             try { await saveStructure(state.structure); }
             catch (error) {
                 console.error("Could not save generated workspace channels:", error);
@@ -434,6 +440,8 @@ function lockWorkspace() {
     stopAuctionDinner();
     stopAuctionSlideshow(false);
     state.auctionBlackHeartResolution?.close(false);
+    state.flamingRewardDialog?.close();
+    state.flamingHeartZone?.close(false);
     stopMetronome();
     stopRandomZoomSlideshow();
     stopRouletteSlideshow({ restoreMetronome: false, render: false });
@@ -496,6 +504,9 @@ function normalizeStructure(savedStructure) {
             auctionHistory: Array.isArray(base.settings?.auctionHistory) ? base.settings.auctionHistory : [],
             auctionTrades: Array.isArray(base.settings?.auctionTrades) ? base.settings.auctionTrades : [],
             auctionBlackHearts: Array.isArray(base.settings?.auctionBlackHearts) ? base.settings.auctionBlackHearts : [],
+            auctionFlamingHearts: Array.isArray(base.settings?.auctionFlamingHearts) ? base.settings.auctionFlamingHearts : [],
+            auctionFlamingRewards: Array.isArray(base.settings?.auctionFlamingRewards) ? base.settings.auctionFlamingRewards : [],
+            auctionFlamingReactions: base.settings?.auctionFlamingReactions && typeof base.settings.auctionFlamingReactions === "object" && !Array.isArray(base.settings.auctionFlamingReactions) ? base.settings.auctionFlamingReactions : {},
             auctionValueHistory: Array.isArray(base.settings?.auctionValueHistory) ? base.settings.auctionValueHistory : [],
             auctionBalances: base.settings?.auctionBalances && typeof base.settings.auctionBalances === "object" && !Array.isArray(base.settings.auctionBalances) ? base.settings.auctionBalances : {},
             auctionSessions: base.settings?.auctionSessions && typeof base.settings.auctionSessions === "object" && !Array.isArray(base.settings.auctionSessions) ? base.settings.auctionSessions : {},
@@ -1188,6 +1199,7 @@ function renderAuctionViews() {
          { id: "blind-auction", type: "blindAuction", label: "photo auction", prefix: "◈", title: "Bid against local programmed opponents" },
          { id: "auction-economy", type: "auctionEconomy", label: "economy", prefix: "$", title: "View balances, market values, and recent sales" },
          { id: "black-heart", type: "auctionBlackHeart", label: `black-heart${getAuctionBlackHearts().some((heart) => !heart.resolvedAt) ? ` (${getAuctionBlackHearts().filter((heart) => !heart.resolvedAt).length})` : ""}`, prefix: "🖤", title: "Resolve Black Hearts and claim their payments" },
+         { id: "flaming-heart", type: "auctionFlamingHeart", label: flamingHeartChannelLabel(), prefix: AUCTION_FLAMING_HEART, title: "Review Flaming Hearts and choose reward photos" },
          { id: "auction-market-inbox", type: "auctionMarketInbox", label: `market sale inbox${getPendingAuctionMarketSales().length ? ` (${getPendingAuctionMarketSales().length})` : ""}`, prefix: "⇢", title: "Review all personality market-sale proposals" },
          { id: "auction-exhibition", type: "auctionExhibition", label: "exhibition night", prefix: "✧", title: "Browse bidder showcases and choose a winner" },
          { id: "auction-seasons", type: "auctionSeasons", label: "auction seasons", prefix: "◷", title: "Local auction season recaps" },
@@ -1369,6 +1381,9 @@ async function openView(type, id) {
         await ensureAuctionPhotoRefsLoaded(getAuctionOwnership().map((item) => item.ref));
     } else if (type === "auctionBlackHeart") {
         await ensureAuctionPhotoRefsLoaded(getAuctionBlackHearts().map((heart) => heart.ref));
+    } else if (type === "auctionFlamingHeart") {
+        const serverId = getActiveServer()?.id;
+        await ensureAuctionPhotoRefsLoaded([...getAuctionFlamingHearts(serverId).map((heart) => heart.ref), ...getPendingFlamingRewards(serverId).flatMap((reward) => reward.pool)]);
     } else if (type === "auctionExhibition" || type === "auctionSeasons") {
         if (type === "auctionExhibition" && state.auctionExhibition?.serverId !== getActiveServer()?.id) state.auctionExhibition = null;
         const exhibit = state.auctionExhibition;
@@ -1578,6 +1593,7 @@ function renderHeader() {
     if (state.activeView.type === "auctionMarketInbox") { els.activeTitle.textContent = "Market sale inbox"; els.activeMeta.textContent = "Review personality proposals · local to this server"; return; }
     if (state.activeView.type === "auctionEconomy") { els.activeTitle.textContent = "Auction economy"; els.activeMeta.textContent = "Balances, photo values, and recent auction sales for this server"; return; }
     if (state.activeView.type === "auctionBlackHeart") { els.activeTitle.textContent = "#black-heart"; els.activeMeta.textContent = "Pending and resolved Black Hearts"; return; }
+    if (state.activeView.type === "auctionFlamingHeart") { els.activeTitle.textContent = "#flaming-heart"; els.activeMeta.textContent = "Pending marks and photo rewards"; return; }
     if (state.activeView.type === "blindAuction") {
         els.activeTitle.textContent = "Photo Auction";
         els.activeMeta.textContent = "Bid local points against programmed opponents";
@@ -1650,7 +1666,7 @@ function renderMessages() {
     if (state.activeView.type !== "blindAuction" && state.blindAuction.screen === "play" && auctionPacingDelay()) { cancelAuctionAutoTurn(); state.blindAuction.autoPacingPaused = true; }
     document.body.classList.toggle("audioViewOpen", ["audioLibrary", "audioSettings"].includes(state.activeView.type));
     document.body.classList.toggle("personalityGameOpen", state.activeView.type === "personalityGames");
-    document.body.classList.toggle("auctionViewOpen", ["blindAuction", "auctionSettings", "auctionOwner", "auctionMarketInbox", "auctionEconomy", "auctionBlackHeart", "auctionExhibition", "auctionSeasons", "auctionDinner", "auctionCompare", "auctionScrapbook", "relationshipMap", "personalityGames", "punishmentChallenge"].includes(state.activeView.type));
+    document.body.classList.toggle("auctionViewOpen", ["blindAuction", "auctionSettings", "auctionOwner", "auctionMarketInbox", "auctionEconomy", "auctionBlackHeart", "auctionFlamingHeart", "auctionExhibition", "auctionSeasons", "auctionDinner", "auctionCompare", "auctionScrapbook", "relationshipMap", "personalityGames", "punishmentChallenge"].includes(state.activeView.type));
     releaseRenderedObjectUrls();
     els.messages.innerHTML = "";
 
@@ -1729,6 +1745,7 @@ function renderMessages() {
     if (state.activeView.type === "auctionMarketInbox") { renderAuctionMarketInbox(); return; }
     if (state.activeView.type === "auctionEconomy") { renderAuctionEconomy(); return; }
     if (state.activeView.type === "auctionBlackHeart") { renderAuctionBlackHeartChannel(); return; }
+    if (state.activeView.type === "auctionFlamingHeart") { renderFlamingHeartChannel(); return; }
     if (state.activeView.type === "auctionExhibition") { renderAuctionExhibition(); return; }
     if (state.activeView.type === "auctionSeasons") { renderAuctionSeasons(); return; }
     if (state.activeView.type === "auctionDinner") { renderAuctionDinner(); return; }
@@ -1993,6 +2010,7 @@ function renderPhotoTile(message, attachment, channelId, viewerItems = null, vie
     caption.append(meta, description);
     figure.append(image, caption);
     addAuctionOwnerBadge(figure, ref);
+    renderPhotoReactions(figure, ref, message, true);
     const more = document.createElement("button");
     more.type = "button";
     more.className = "photoMenuButton";
@@ -2124,7 +2142,7 @@ function openPhotoActionSheet({ message, attachment, channelId, viewerItems, vie
         action(isHallOfFameRef(ref) ? "Remove Hall of Fame nomination" : "Nominate for Hall of Fame", () => toggleHallOfFameNomination(ref)),
         action("Add to collection", () => addPhotosToCollection([ref])),
         action("Photo history", () => openAuctionPhotoHistory(ref)),
-        action("React to source post", () => addReaction(message.id, channelId)),
+        action(flamingHeartForPhoto(ref) ? "React to photo" : "React to source post", () => addReaction(message.id, channelId, attachment.id)),
         action("Copy to audio cover staging", () => copyPhotoToAudioCoverStaging(ref)),
         action(attachment.note ? "Edit image note" : "Add image note", () => editAttachmentNote(message.id, attachment.id, channelId)),
         action("Blur regions & copy to #censored", () => openCensorEditor({ attachment, channelId, sourceRef: ref })),
@@ -3210,7 +3228,8 @@ function renderThisOrThatGame() {
         const card = document.createElement("article");
         card.className = "thisOrThatCard";
         const image = document.createElement("img");
-        setRenderedImageSource(image, candidate.attachment);
+        const returningWinner = game.mode === "winner-stays" && photoRefKey(candidate.ref) === photoRefKey(game.lastWinner?.ref || {});
+        setRenderedImageSource(image, candidate.attachment, { ref: candidate.ref, reveal: returningWinner ? null : pair });
         image.alt = candidate.attachment.note || candidate.attachment.name || "Local photo";
         if (!tapToChoose) image.addEventListener("click", () => openImageViewer(candidate.attachment, image.alt));
         const source = document.createElement("small");
@@ -3480,7 +3499,15 @@ function getAuctionBidders(serverId = getActiveServer()?.id) { return (state.str
 function getAuctionOwnership(serverId = getActiveServer()?.id) { return (state.structure.settings.auctionOwnership || []).filter((item) => item.serverId === serverId); }
 function getAuctionConsignmentSettings() { const value = state.structure.settings.auctionConsignment || {}; return { enabled: value.enabled === true, feePercent: Number.isInteger(Number(value.feePercent)) ? Math.max(0, Math.min(100, Number(value.feePercent))) : 0 }; }
 function getAuctionConsignments(serverId = getActiveServer()?.id) { return (Array.isArray(state.structure.settings.auctionConsignments) ? state.structure.settings.auctionConsignments : []).filter((item) => item.serverId === serverId && item.ref?.messageId && item.ref?.attachmentId && item.sellerId); }
-function getValidAuctionConsignments(serverId = getActiveServer()?.id) { const owned = (state.structure.settings.auctionOwnership || []).filter((item) => item.serverId === serverId); const seen = new Set(); return getAuctionConsignments(serverId).filter((entry) => { const key = auctionPhotoKey(entry.ref); if (seen.has(key) || !owned.some((item) => item.ownerId === entry.sellerId && auctionPhotoKey(item.ref) === key)) return false; seen.add(key); return true; }); }
+function getValidAuctionConsignments(serverId = getActiveServer()?.id) {
+    const owned = getAuctionOwnership(serverId), seen = new Set();
+    return getAuctionConsignments(serverId).filter((entry) => {
+        const key = auctionPhotoKey(entry.ref);
+        if (seen.has(key) || flamingHeartForPhoto(entry.ref) || !auctionTradeOwnerHas(owned, serverId, entry.sellerId, entry.ref)) return false;
+        seen.add(key);
+        return true;
+    });
+}
 function getAuctionHistory(serverId = getActiveServer()?.id) { return (state.structure.settings.auctionHistory || []).filter((item) => item.serverId === serverId); }
 function getAuctionTrades() { return (state.structure.settings.auctionTrades || []).filter((item) => item.serverId === getActiveServer()?.id); }
 function getArchivedAuctionBidders(serverId = getActiveServer()?.id) { return (Array.isArray(state.structure.settings.auctionArchivedBidders) ? state.structure.settings.auctionArchivedBidders : []).filter((entry) => entry.serverId === serverId && entry.bidder?.id); }
@@ -3592,7 +3619,7 @@ function auctionPhotoMessage(ref) {
 }
 function auctionPhotoTraits(ref, candidate = null) {
     const message = candidate?.message || auctionPhotoMessage(ref) || {};
-    return { channelId: ref?.channelId || "", tags: (Array.isArray(message.tags) ? message.tags : []).map((tag) => String(tag).trim().toLowerCase()).filter(Boolean), emojis: [...auctionBlackHeartReactions(message, Boolean(auctionBlackHeartForPhoto(ref)))] };
+    return { channelId: ref?.channelId || "", tags: (Array.isArray(message.tags) ? message.tags : []).map((tag) => String(tag).trim().toLowerCase()).filter(Boolean), emojis: [...getPhotoReactionEmojis(ref, message)] };
 }
 function getAuctionPersonalitySliders(bidder) {
     const raw = bidder?.personality?.sliders || {};
@@ -4109,12 +4136,43 @@ async function resumeSavedAuction(serverId) {
     if (!isValidSavedAuctionSession(session, serverId)) { alert("This saved auction is incomplete or damaged. You can discard it without changing your photos or balances."); return; }
     const current = new Map(getAuctionBidders().map((bidder) => [bidder.id, bidder]));
     const bidders = session.bidders.map((bidder) => current.get(bidder.id) || bidder);
-    await ensureAuctionPhotoRefsLoaded([...(session.lotGroups?.flat() || session.sequence), ...bidders.map((bidder) => bidder.avatarRef).filter(Boolean)]);
+    const next = structuredClone(session);
+    const groups = next.sequence.map((_, index) => auctionLotRefs(next, index));
+    const keptLots = groups.filter((refs, index) => index < next.index || !refs.some((ref) => flamingHeartForPhoto(ref)));
+    const removedLots = keptLots.length !== groups.length;
+    if (removedLots) {
+        next.sequence = keptLots.map((refs) => refs[0]);
+        next.lotGroups = next.lotGroups ? keptLots : null;
+        next.count = Math.min(next.count ?? next.sequence.length, next.sequence.length);
+        if (next.secondChanceStart != null && next.secondChanceStart >= next.sequence.length) next.secondChanceStart = null;
+        next.consignmentLots = Object.fromEntries(Object.entries(next.consignmentLots || {}).filter(([key]) => keptLots.some(([ref]) => auctionPhotoKey(ref) === key)));
+        if (next.index === next.sequence.length) {
+            next.screen = "reveal";
+            next.openLot = null;
+        }
+    }
+    await ensureAuctionPhotoRefsLoaded([...keptLots.flat(), ...bidders.map((bidder) => bidder.avatarRef).filter(Boolean)]);
     if (getActiveServer()?.id !== serverId || state.activeView.type !== "blindAuction") return;
-    // Retain the currently active and passed bidders in an existing session; the new
-    // permanent-pass rule takes effect from the next turn, without changing past bids.
+    // Keep existing bids when their lot is still present. A replacement lot starts with fresh bidding.
     const biddingMode = ["open", "dutch"].includes(session.biddingMode) ? session.biddingMode : "sealed";
-    Object.assign(state.blindAuction, structuredClone(session), { bidders, saving: false, visibleLimit: 10, slideshow: null, biddingMode, lotGroups: session.lotGroups || null, secondChanceStart: session.secondChanceStart ?? null, bidRulesVersion: 3, autoPacingPaused: true,
+    if (removedLots) {
+        if (next.screen === "play" && biddingMode !== "sealed" && groups[next.index] !== keptLots[next.index]) {
+            next.openLot = createOpenAuctionLot({ ...next, bidders });
+        }
+        await saveAuctionChanges(() => {
+            const sessions = { ...(state.structure.settings.auctionSessions || {}) };
+            if (sessions[serverId] !== session) throw new Error("The saved auction changed while it was loading.");
+            if (next.sequence.length) sessions[serverId] = snapshotAuctionSession(next);
+            else delete sessions[serverId];
+            return { auctionSessions: sessions };
+        });
+        if (!next.sequence.length) {
+            alert("This auction had no lots left after removing Flaming Heart photos. Your balances are saved.");
+            renderMessages();
+            return;
+        }
+    }
+    Object.assign(state.blindAuction, next, { bidders, saving: false, visibleLimit: 10, slideshow: null, biddingMode, lotGroups: next.lotGroups || null, secondChanceStart: next.secondChanceStart ?? null, bidRulesVersion: 3, autoPacingPaused: true,
         auctionFormat: session.auctionFormat || { type: "standard" }, moods: session.moods || {}, dialogue: session.dialogue || null,
         dialogueCount: session.dialogueCount || 0, lastDialogueRound: Number.isInteger(session.lastDialogueRound) ? session.lastDialogueRound : -10 });
     renderMessages();
@@ -4187,7 +4245,20 @@ function getAuctionViewRefs(ownerId, tab) {
         const sales = (state.structure.settings.auctionMarketProposals || []).filter((item) => item.serverId === getActiveServer()?.id && item.ownerId === ownerId && item.status === "pending").map((item) => item.ref);
         return [avatar, ...picks, ...offers, ...sales].filter(Boolean);
     }
-    if (tab === "profile") { const bidder = getAuctionBidders().find((item) => item.id === ownerId); return [avatar, ...getAuctionOwnership().filter((item) => item.ownerId === ownerId).map((item) => item.ref), ...getPunishmentFavoriteRefs(bidder), ...(bidder?.personality?.wishlist || []).filter((item) => item.revealed).map((item) => item.ref)].filter(Boolean); }
+    if (tab === "profile") {
+        const bidder = getAuctionBidders().find((item) => item.id === ownerId);
+        const flamingRefs = getAuctionFlamingHearts().filter((heart) => heart.bidderId === ownerId).flatMap((heart) => [
+            heart.ref, ...getFlamingHeartRewards(heart).flatMap(({ bidderRef, johnRef }) => [bidderRef, johnRef])
+        ]);
+        return [
+            avatar,
+            ...getAuctionOwnership().filter((item) => item.ownerId === ownerId).map((item) => item.ref),
+            ...getBlackHeartPodium(ownerId).map((heart) => heart.ref),
+            ...flamingRefs,
+            ...getPunishmentFavoriteRefs(bidder),
+            ...(bidder?.personality?.wishlist || []).filter((item) => item.revealed).map((item) => item.ref)
+        ].filter(Boolean);
+    }
     const sections = getAuctionRosterSections(ownerId);
     return [avatar, ...sections.top.map((item) => item.ref), ...sections.bottom.map((item) => item.ref)].filter(Boolean);
 }
@@ -4207,6 +4278,433 @@ function auctionBlackHeartForPhoto(ref) {
     if (auctionBlackHeartPhotoIndex.records !== records) auctionBlackHeartPhotoIndex = { records, photos: new Map(records.map((heart) => [auctionPhotoKey(heart.ref), heart])) };
     return auctionBlackHeartPhotoIndex.photos.get(auctionPhotoKey(ref));
 }
+function getBlackHeartPodium(ownerId) {
+    const owned = new Set(getAuctionOwnership().filter((item) => item.ownerId === ownerId).map((item) => auctionPhotoKey(item.ref)));
+    return [...(state.structure.settings.auctionBlackHearts || [])].filter((heart) => (heart.serverId === getActiveServer()?.id && heart.bidderId === ownerId) || owned.has(auctionPhotoKey(heart.ref)));
+}
+let auctionFlamingPhotoIndex = { records: null, photos: new Map() };
+function flamingHeartForPhoto(ref) {
+    const records = state.structure.settings.auctionFlamingHearts;
+    if (!records?.length) return null;
+    if (auctionFlamingPhotoIndex.records !== records) auctionFlamingPhotoIndex = { records, photos: new Map(records.map((heart) => [auctionPhotoKey(heart.ref), heart])) };
+    return auctionFlamingPhotoIndex.photos.get(auctionPhotoKey(ref));
+}
+function flamingHeartDesignationOwnership(heart) {
+    return { serverId: heart.serverId, ownerId: heart.bidderId, ref: heart.ref, acquiredAt: heart.createdAt, acquiredVia: "flaming-heart-designation" };
+}
+
+function migrateFlamingHeartOwnership(settings) {
+    const isLegacyMark = (heart) => heart && heart.acquiredOnDesignation === undefined && heart.ref?.messageId && heart.ref?.attachmentId;
+    if (!settings.auctionFlamingHearts.some(isLegacyMark)) return false;
+    const ownership = [...settings.auctionOwnership], held = new Set(ownership.map(({ ref }) => auctionPhotoKey(ref)));
+    settings.auctionFlamingHearts = settings.auctionFlamingHearts.map((heart) => {
+        if (!isLegacyMark(heart)) return heart;
+        const key = auctionPhotoKey(heart.ref);
+        const acquiredOnDesignation = !held.has(key) && settings.auctionBidders.some(({ id, serverId }) => id === heart.bidderId && serverId === heart.serverId);
+        if (acquiredOnDesignation) {
+            ownership.push(flamingHeartDesignationOwnership(heart));
+            held.add(key);
+        }
+        return { ...heart, acquiredOnDesignation };
+    });
+    settings.auctionOwnership = ownership;
+    return true;
+}
+
+function getAuctionFlamingHearts(serverId = getActiveServer()?.id) {
+    return (state.structure.settings.auctionFlamingHearts || []).filter((heart) => heart.serverId === serverId);
+}
+function getFlamingHeartRewards(heart) {
+    return (state.structure.settings.auctionFlamingRewards || []).filter((reward) => reward.serverId === heart.serverId && reward.heartId === heart.id);
+}
+function getPendingFlamingRewards(serverId = getActiveServer()?.id) {
+    return (state.structure.settings.auctionFlamingRewards || []).filter((reward) => reward.serverId === serverId && !reward.claimedAt);
+}
+function flamingHeartChannelLabel() {
+    const count = getAuctionFlamingHearts().filter((heart) => !heart.resolvedAt).length + getPendingFlamingRewards().length;
+    return `flaming-heart${count ? ` (${count})` : ""}`;
+}
+
+function reservedFlamingPhotoKeys(settings = state.structure.settings) {
+    return new Set((settings.auctionFlamingRewards || []).filter((reward) => !reward.claimedAt).flatMap((reward) => reward.pool.map(auctionPhotoKey)));
+}
+function unavailableFlamingPhotoKeys({ inAuctions = false, previouslySold = false, finishedAuctionId = null } = {}) {
+    const settings = state.structure.settings, keys = reservedFlamingPhotoKeys(settings);
+    (settings.auctionFlamingHearts || []).forEach(({ ref }) => keys.add(auctionPhotoKey(ref)));
+    (settings.auctionOwnership || []).forEach((item) => keys.add(auctionPhotoKey(item.ref)));
+    if (inAuctions) Object.values(settings.auctionSessions || {}).forEach((session) => {
+        if (session && session.auctionId !== finishedAuctionId) (session.lotGroups?.flat() || session.sequence || []).forEach((ref) => keys.add(auctionPhotoKey(ref)));
+    });
+    if (previouslySold) (settings.auctionHistory || []).forEach((sale) => auctionResultPhotos(sale).forEach(({ ref }) => keys.add(auctionPhotoKey(ref))));
+    return keys;
+}
+
+async function loadFlamingHeartGallery() {
+    const candidates = [], seen = new Set();
+    for (const server of state.structure.servers) {
+        for (const category of server.categories.filter((item) => !item.hidden)) {
+            for (const channel of category.channels.filter((item) => !item.hidden)) {
+                const cached = state.messagesByChannel.get(channel.id), total = state.channelMessageCounts.get(channel.id);
+                let messages;
+                try { messages = cached && (total == null || cached.length >= total) ? cached : await getChannelMessages(channel.id); }
+                catch (error) { console.warn("Could not check a channel for Flaming Heart photos:", error); continue; }
+                for (const message of messages) {
+                    for (const attachment of message.attachments || []) {
+                        if (!attachment.type?.startsWith("image/") || !shouldShowAttachment(attachment)) continue;
+                        const ref = { channelId: channel.id, messageId: message.id, attachmentId: attachment.id };
+                        const key = auctionPhotoKey(ref);
+                        if (seen.has(key)) continue;
+                        seen.add(key);
+                        candidates.push({ ref, sourceServerId: server.id, message: { reactions: message.reactions || [], tags: message.tags || [] } });
+                    }
+                }
+            }
+        }
+    }
+    return candidates;
+}
+
+function flamingHeartAssetCents(cards, balance, market) {
+    return (Number(balance) || 0) * 100 + cards.reduce((total, item) => total + Math.round(auctionMarketValue(item, market) * 100), 0);
+}
+function flamingHeartCandidateValue(candidate, markets) {
+    if (!markets.has(candidate.sourceServerId)) markets.set(candidate.sourceServerId, getAuctionMarketData(candidate.sourceServerId));
+    return auctionMarketBreakdown({ ref: candidate.ref }, markets.get(candidate.sourceServerId), candidate.message).value;
+}
+function sortFlamingHeartCandidates(candidates, bidder) {
+    const markets = new Map();
+    return candidates.map((candidate) => ({
+        ...candidate,
+        value: flamingHeartCandidateValue(candidate, markets),
+        taste: auctionTasteMultiplier(bidder, candidate.ref, candidate.message)
+    })).sort((a, b) => b.value - a.value || b.taste - a.taste || auctionPhotoKey(a.ref).localeCompare(auctionPhotoKey(b.ref)));
+}
+
+async function getFlamingHeartAudioChoices() {
+    try {
+        const tags = state.structure.settings.localAudio?.tags || {};
+        const tracks = [...await listLocalAudioTracks(), ...bundledAudioTracks];
+        return tracks.filter(({ id }) => !audioTrackIsHidden(id) && Array.isArray(tags[id]) && tags[id].some((tag) => ["f4a", "f4m"].includes(String(tag).trim().toLowerCase().replace(/^#/, "")))).map(({ id }) => id);
+    } catch (error) { console.warn("Could not load audio choices for Flaming Hearts:", error); return []; }
+}
+
+function prepareAuctionFlamingHearts(game, gallery, balances, cardsByBidder, market, events, at, audioChoices) {
+    const settings = state.structure.settings, hearts = [...(settings.auctionFlamingHearts || [])], acquired = [], reset = new Set();
+    if (!gallery.length) return { hearts, acquired, reset };
+    const blocked = unavailableFlamingPhotoKeys({ inAuctions: true, previouslySold: true, finishedAuctionId: game.auctionId });
+    for (const bidder of getAuctionBidders(game.serverId)) {
+        if (!game.bidders.some((person) => person.id === bidder.id)) continue;
+        const cards = cardsByBidder.get(bidder.id) || [];
+        const sacrificedCents = flamingHeartAssetCents(cards, balances[bidder.id], market);
+        if (sacrificedCents <= 500000 || Math.random() >= .08 + getAuctionPersonalitySliders(bidder).risk * .002) continue;
+        const top = sortFlamingHeartCandidates(gallery.filter(({ ref }) => !blocked.has(auctionPhotoKey(ref))), bidder).slice(0, 5);
+        const target = shuffledCopy(top).sort((a, b) => b.taste - a.taste)[0];
+        if (!target) continue;
+        const id = newLocalGameRecordId();
+        const assigned = settings.localAudio?.assignments?.[bidder.id];
+        const audioTrackId = audioChoices.includes(assigned) ? assigned : shuffledCopy(audioChoices)[0] || null;
+        const heart = { id, serverId: game.serverId, bidderId: bidder.id, bidderName: bidder.name, ref: target.ref, auctionId: game.auctionId, createdAt: at, resolvedAt: null, sacrificedCents, audioTrackId, acquiredOnDesignation: true };
+        hearts.push(heart);
+        acquired.push({ item: flamingHeartDesignationOwnership(heart), message: target.message });
+        blocked.add(auctionPhotoKey(target.ref)); reset.add(bidder.id);
+        balances[bidder.id] = 0;
+        cards.forEach(({ ref }) => events.push({ serverId: game.serverId, type: "flaming-release", ref, fromOwnerId: bidder.id, createdAt: at }));
+    }
+    return { hearts, acquired, reset };
+}
+function getPhotoReactionEmojis(ref, message = auctionPhotoMessage(ref), includePost = true, blackHeart = Boolean(auctionBlackHeartForPhoto(ref)), flamingHeart = Boolean(flamingHeartForPhoto(ref))) {
+    const reactions = auctionBlackHeartReactions(includePost ? message : null, blackHeart);
+    const key = auctionPhotoKey(ref);
+    if (flamingHeart) reactions.add(AUCTION_FLAMING_HEART);
+    (state.structure.settings.auctionFlamingReactions?.[key]?.emojis || []).forEach((emoji) => reactions.add(emoji));
+    return reactions;
+}
+
+function syncFlamingAuctionBalances(serverId) {
+    const game = state.blindAuction, session = getSavedAuctionSession(serverId), balances = getAuctionBalances(serverId);
+    if (game.serverId !== serverId) return;
+    if (session && session.auctionId === game.auctionId) {
+        game.remaining = session.remaining;
+        game.balances = { ...session.balances };
+    } else if (game.screen === "results") {
+        game.remaining = balances.john ?? game.remaining;
+        game.balances = Object.fromEntries(game.bidders.map(({ id }) => [id, balances[id] ?? game.balances[id]]));
+    }
+}
+
+async function recordFlamingPhotoReaction(heart, ref, emoji, addAgain = false) {
+    const key = auctionPhotoKey(ref), { serverId } = heart;
+    const previous = state.structure.settings.auctionFlamingReactions?.[key]?.emojis || [];
+    const gallery = !addAgain && previous.includes(emoji) ? [] : await loadFlamingHeartGallery();
+    let reward = null;
+    await saveAuctionChanges(() => {
+        const settings = state.structure.settings, stored = flamingHeartForPhoto(ref);
+        if (stored?.id !== heart.id) throw new Error("This Flaming Heart is unavailable.");
+        if (state.blindAuction?.saving && state.blindAuction.serverId === serverId) throw new Error("Wait for the auction to finish saving, then react again.");
+        const reactions = settings.auctionFlamingReactions || {}, emojis = reactions[key]?.emojis || [];
+        const removing = !addAgain && emojis.includes(emoji);
+        const changes = { auctionFlamingReactions: { ...reactions, [key]: { ref, emojis: removing ? emojis.filter((item) => item !== emoji) : [...new Set([...emojis, emoji])] } } };
+        if (removing) return changes;
+
+        const blocked = unavailableFlamingPhotoKeys({ inAuctions: true });
+        const pool = shuffledCopy(gallery.filter((item) => !blocked.has(auctionPhotoKey(item.ref)))).slice(0, 5);
+        const bidder = getAuctionBidders(serverId).find((item) => item.id === heart.bidderId) || getArchivedAuctionBidders(serverId).find((item) => item.bidder.id === heart.bidderId)?.bidder;
+        const first = sortFlamingHeartCandidates(pool, bidder)[0]?.ref || null;
+        const at = new Date().toISOString();
+        reward = { id: newLocalGameRecordId(), serverId, heartId: heart.id, bidderId: heart.bidderId, bidderName: heart.bidderName, at, emoji, cashPerPlayer: FLAMING_HEART_REACTION_CASH, pool: pool.map((item) => item.ref), bidderRef: first, johnRef: null, claimedAt: pool.length > 1 ? null : at };
+        changes.auctionFlamingRewards = [...(settings.auctionFlamingRewards || []), reward];
+        if (first) Object.assign(changes, flamingRewardOwnershipPatch(reward, first, heart.bidderId, at));
+
+        const balances = { ...getAuctionBalances(serverId) }, session = getSavedAuctionSession(serverId);
+        const john = (session?.remaining ?? balances.john ?? 0) + reward.cashPerPlayer;
+        const sponsor = (session?.balances?.[heart.bidderId] ?? balances[heart.bidderId] ?? 0) + reward.cashPerPlayer;
+        if (!Number.isSafeInteger(john) || !Number.isSafeInteger(sponsor)) throw new Error("An auction balance is too large for this reward.");
+        changes.auctionBalances = { ...(settings.auctionBalances || {}), [serverId]: { ...balances, john, [heart.bidderId]: sponsor } };
+        if (session) {
+            const participant = Object.hasOwn(session.balances, heart.bidderId);
+            changes.auctionSessions = { ...(settings.auctionSessions || {}), [serverId]: { ...session, remaining: john, balances: participant ? { ...session.balances, [heart.bidderId]: sponsor } : session.balances } };
+        }
+        return changes;
+    });
+    syncFlamingAuctionBalances(serverId);
+    return reward;
+}
+
+function flamingRewardOwnershipPatch(reward, ref, ownerId, at) {
+    const settings = state.structure.settings;
+    return {
+        auctionOwnership: [...(settings.auctionOwnership || []), { serverId: reward.serverId, ownerId, ref, acquiredAt: at, acquiredVia: "flaming-heart" }],
+        auctionOwnershipEvents: [...(settings.auctionOwnershipEvents || []), { serverId: reward.serverId, ref, toOwnerId: ownerId, type: "flaming-claim", createdAt: at }]
+    };
+}
+
+async function claimFlamingReward(rewardId, ref) {
+    await saveAuctionChanges(() => {
+        const settings = state.structure.settings, rewards = settings.auctionFlamingRewards || [];
+        const reward = rewards.find((item) => item.id === rewardId && !item.claimedAt);
+        if (!reward) throw new Error("This photo reward has already been claimed.");
+        const key = auctionPhotoKey(ref), used = new Set((settings.auctionOwnership || []).map((item) => auctionPhotoKey(item.ref)));
+        const available = reward.pool.filter((item) => auctionPhotoKey(item) !== auctionPhotoKey(reward.bidderRef) && !used.has(auctionPhotoKey(item)) && findAttachment(item));
+        const selected = available.find((item) => auctionPhotoKey(item) === key);
+        if (ref ? !selected : available.length) throw new Error("Choose an available photo from this reward.");
+        const at = new Date().toISOString();
+        return {
+            auctionFlamingRewards: rewards.map((item) => item === reward ? { ...item, johnRef: selected || null, claimedAt: at } : item),
+            ...(selected ? flamingRewardOwnershipPatch(reward, selected, "john", at) : {})
+        };
+    });
+}
+
+async function openFlamingReward(reward) {
+    if (state.flamingRewardDialog?.open || reward.claimedAt) return;
+    await ensureAuctionPhotoRefsLoaded(reward.pool);
+    if (!state.isUnlocked || state.flamingRewardDialog?.open || !getPendingFlamingRewards(reward.serverId).some((item) => item.id === reward.id)) return;
+    const dialog = document.createElement("dialog"), title = document.createElement("h3"), help = document.createElement("p"), grid = document.createElement("div"), status = document.createElement("p"), close = document.createElement("button");
+    dialog.className = "flamingRewardDialog"; dialog.setAttribute("aria-label", "Choose a Flaming Heart reward");
+    title.textContent = "Choose a reward photo"; help.textContent = `${reward.bidderName} picked first. Choose your photo from the same pool.`;
+    grid.className = "flamingRewardGrid"; status.setAttribute("role", "status"); close.type = "button"; close.textContent = "Choose later";
+    const finish = () => {
+        if (state.flamingRewardDialog !== dialog) return;
+        dialog.remove();
+        state.flamingRewardDialog = null;
+        scheduleVisibleHeartZone();
+    };
+    const closeDialog = () => { dialog.close(); finish(); };
+    dialog.addEventListener("close", finish); close.addEventListener("click", closeDialog);
+    const claim = async (ref) => {
+        const buttons = [...grid.querySelectorAll("button[data-claim]")]; buttons.forEach((button) => { button.disabled = true; });
+        try {
+            await claimFlamingReward(reward.id, ref);
+            closeDialog(); renderChannels();
+            if (state.activeView.type === "auctionFlamingHeart") renderMessages();
+        } catch (error) { status.textContent = error.message || "Could not claim this photo."; buttons.forEach((button) => { button.disabled = false; }); }
+    };
+    const held = new Set((state.structure.settings.auctionOwnership || []).map((item) => auctionPhotoKey(item.ref)));
+    let available = 0;
+    reward.pool.forEach((ref) => {
+        const key = auctionPhotoKey(ref), picked = key === auctionPhotoKey(reward.bidderRef), canClaim = !picked && !held.has(key) && Boolean(findAttachment(ref));
+        const card = auctionImageCard(ref, picked ? `Picked by ${reward.bidderName}` : getChannelById(ref.channelId)?.name || "Reward photo");
+        if (canClaim) {
+            available++;
+            const choose = document.createElement("button"); choose.type = "button"; choose.dataset.claim = "true"; choose.textContent = "Claim this photo";
+            choose.addEventListener("click", () => claim(ref)); card.appendChild(choose);
+        }
+        grid.appendChild(card);
+    });
+    if (!available) {
+        const dismiss = document.createElement("button"); dismiss.type = "button"; dismiss.dataset.claim = "true"; dismiss.textContent = "Finish reward";
+        dismiss.addEventListener("click", () => claim(null)); grid.appendChild(dismiss);
+    }
+    dialog.append(title, help, grid, status, close); state.flamingRewardDialog = dialog;
+    document.body.appendChild(dialog); dialog.showModal();
+}
+
+function renderFlamingHeartChannel() {
+    const page = document.createElement("section"), title = document.createElement("h3"), info = document.createElement("p");
+    page.className = "blindAuction auctionExtraPage flamingHeartPage"; title.textContent = "#flaming-heart";
+    info.textContent = "A personality can give up a portfolio and balance worth more than $5,000 to claim an unowned photo and give it a Flaming Heart. Each reaction John adds pays both players $100. The personality picks first from the random photo pool.";
+    page.append(title, info);
+    const rewards = getPendingFlamingRewards(), hearts = getAuctionFlamingHearts();
+    rewards.forEach((reward) => {
+        const row = document.createElement("button"); row.type = "button"; row.textContent = `Pending photo pick · ${reward.bidderName} · ${reward.emoji}`;
+        row.addEventListener("click", () => void openFlamingReward(reward)); page.appendChild(row);
+    });
+    if (!hearts.length) page.appendChild(emptyPanel("No Flaming Hearts in this server yet."));
+    [...hearts].sort((a, b) => Number(Boolean(a.resolvedAt)) - Number(Boolean(b.resolvedAt)) || (a.resolvedAt && b.resolvedAt ? a.resolvedAt.localeCompare(b.resolvedAt) : b.createdAt.localeCompare(a.createdAt))).forEach((heart) => {
+        const card = auctionImageCard(heart.ref, `${heart.bidderName} · ${heart.resolvedAt ? "Resolved" : "Pending"}`);
+        const value = document.createElement("small"); value.textContent = `${auctionMoney(heart.sacrificedCents / 100)} sacrificed`; card.appendChild(value);
+        const react = document.createElement("button"); react.type = "button"; react.textContent = "React to photo";
+        react.disabled = !findAttachment(heart.ref); react.addEventListener("click", () => addReaction(heart.ref.messageId, heart.ref.channelId, heart.ref.attachmentId)); card.appendChild(react);
+        if (!heart.resolvedAt) {
+            const resolve = document.createElement("button"); resolve.type = "button"; resolve.textContent = "Mark resolved";
+            resolve.addEventListener("click", async () => {
+                resolve.disabled = true;
+                try {
+                    await saveAuctionChanges(() => ({ auctionFlamingHearts: (state.structure.settings.auctionFlamingHearts || []).map((item) => item.id === heart.id && !item.resolvedAt ? { ...item, resolvedAt: new Date().toISOString() } : item) }));
+                    renderChannels(); if (state.activeView.type === "auctionFlamingHeart") renderMessages();
+                } catch (error) { console.error(error); alert("Could not save the Flaming Heart status."); resolve.disabled = false; }
+            }); card.appendChild(resolve);
+        }
+        page.appendChild(card);
+    });
+    els.messages.appendChild(page);
+}
+
+const visibleFlamingPhotos = new Map();
+const observedFlamingPhotos = new WeakMap();
+const reactedFlamingReveals = new WeakMap();
+const heartImageRenders = new WeakMap();
+let flamingPhotoObserver, heartZoneCheck = false;
+
+function stopWatchingFlamingPhoto(image) {
+    flamingPhotoObserver?.unobserve(image);
+    visibleFlamingPhotos.delete(image);
+    observedFlamingPhotos.delete(image);
+    image.classList.remove("auctionFlamingHeartPhoto");
+}
+
+function watchWorkspaceHeartPhoto(image, attachment, { ref, reveal } = {}) {
+    const blackHearts = state.structure.settings.auctionBlackHearts;
+    const heart = reveal && flamingHeartForPhoto(ref);
+    if (observedFlamingPhotos.has(image)) stopWatchingFlamingPhoto(image);
+    if (!heart && !blackHearts?.length && !heartImageRenders.has(image)) return;
+    const renderId = Symbol(), view = state.activeView;
+    heartImageRenders.set(image, renderId);
+    queueMicrotask(() => {
+        if (heartImageRenders.get(image) !== renderId) return;
+        const blackHeart = ref ? auctionBlackHeartForPhoto(ref) : blackHearts?.find((item) => item.ref.attachmentId === attachment.id);
+        image.classList.toggle("auctionBlackHeartPhoto", Boolean(blackHeart && !image.parentElement?.closest(".auctionBlackHeartPhoto")));
+        if (!heart || view !== state.activeView || !image.isConnected || reactedFlamingReveals.get(reveal)?.has(heart.id)) return;
+
+        image.classList.add("auctionFlamingHeartPhoto");
+        observedFlamingPhotos.set(image, { heart, attachment, reveal, view });
+        flamingPhotoObserver ||= new IntersectionObserver((entries) => {
+            for (const entry of entries) {
+                const data = observedFlamingPhotos.get(entry.target);
+                if (!entry.target.isConnected) stopWatchingFlamingPhoto(entry.target);
+                else if (entry.isIntersecting && data) visibleFlamingPhotos.set(entry.target, data);
+                else visibleFlamingPhotos.delete(entry.target);
+            }
+            scheduleVisibleHeartZone();
+        });
+        flamingPhotoObserver.observe(image);
+        if (!image.complete) image.addEventListener("load", scheduleVisibleHeartZone, { once: true });
+    });
+}
+
+function scheduleVisibleHeartZone() {
+    if (heartZoneCheck || state.flamingHeartZone || state.flamingRewardDialog || !state.isUnlocked) return;
+    heartZoneCheck = true;
+    requestAnimationFrame(() => {
+        heartZoneCheck = false;
+        if (state.flamingHeartZone || state.flamingRewardDialog || !state.isUnlocked || document.querySelector("dialog[open], .imageViewer")) return;
+        for (const [image, data] of visibleFlamingPhotos) {
+            if (!image.isConnected || data.view !== state.activeView || reactedFlamingReveals.get(data.reveal)?.has(data.heart.id)) {
+                stopWatchingFlamingPhoto(image);
+                continue;
+            }
+            if (!image.complete || !image.naturalWidth || flamingHeartForPhoto(data.heart.ref)?.id !== data.heart.id) continue;
+            openFlamingHeartZone(image, data);
+            break;
+        }
+    });
+}
+
+function openFlamingHeartZone(sourceImage, { heart, attachment, reveal }) {
+    const dialog = document.createElement("dialog"), header = document.createElement("header"), title = document.createElement("h2"), image = document.createElement("img");
+    const form = document.createElement("form"), label = document.createElement("label"), emoji = document.createElement("input"), react = document.createElement("button"), quick = document.createElement("div"), status = document.createElement("p");
+    dialog.id = "heart-zone"; dialog.className = "flamingHeartZone"; dialog.setAttribute("aria-label", "#heart-zone");
+    title.textContent = "#heart-zone";
+    const decoration = document.createElement("span"); decoration.textContent = "🔥 ❤️‍🔥 🔥 ❤️‍🔥 🔥 ❤️‍🔥 🔥"; decoration.setAttribute("aria-hidden", "true"); header.append(decoration, title, decoration.cloneNode(true));
+    const url = attachment.blob ? URL.createObjectURL(attachment.blob) : "";
+    image.src = url || attachment.dataUrl || ""; image.alt = attachment.note || attachment.name || "Flaming Heart photo";
+    label.textContent = "React to this photo to leave"; emoji.required = true; emoji.maxLength = 24; emoji.placeholder = "Enter an emoji"; label.appendChild(emoji);
+    react.type = "submit"; react.textContent = "Send reaction"; status.setAttribute("role", "status"); quick.className = "flamingHeartQuick";
+    let stopAudio = () => {};
+    const close = (restoreAudio = true) => { stopAudio(restoreAudio); dialog.close(); dialog.remove(); if (url) URL.revokeObjectURL(url); state.flamingHeartZone = null; };
+    const activate = async (value) => {
+        const choice = normalizeEmoji(value);
+        if (!isFlamingHeartEmoji(choice)) { status.textContent = "Choose or enter an emoji to continue."; return; }
+        if (react.disabled) return;
+        react.disabled = true; status.textContent = "Saving reaction…";
+        try {
+            const reward = await queueFlamingPhotoReaction(heart, heart.ref, choice, true);
+            const reacted = reactedFlamingReveals.get(reveal) || new Set();
+            reacted.add(heart.id);
+            reactedFlamingReveals.set(reveal, reacted);
+            stopWatchingFlamingPhoto(sourceImage);
+            renderChannels(); refreshRenderedPhotoReactions(heart.ref.messageId, heart.ref.channelId, auctionPhotoMessage(heart.ref));
+            if (dialog.open) close();
+            if (reward && !reward.claimedAt) await openFlamingReward(reward);
+            else if (reward) alert("You and the personality each received $100. There were too few unclaimed photos for both picks.");
+            scheduleVisibleHeartZone();
+        } catch (error) { status.textContent = error.message || "Could not save the reaction. Try again."; react.disabled = false; }
+    };
+    ["❤️", "⭐", "🔥", "😍", "✨", "🖤"].forEach((symbol) => {
+        const button = document.createElement("button"); button.type = "button"; button.className = "reactionChip"; button.textContent = symbol; button.setAttribute("aria-label", `React with ${symbol}`);
+        button.addEventListener("click", () => void activate(symbol)); quick.appendChild(button);
+    });
+    form.append(label, react); form.addEventListener("submit", (event) => { event.preventDefault(); void activate(emoji.value); });
+    dialog.addEventListener("cancel", (event) => event.preventDefault());
+    dialog.addEventListener("keydown", (event) => event.stopPropagation());
+    dialog.append(header, image, quick, form, status); document.body.appendChild(dialog); state.flamingHeartZone = { close };
+    dialog.showModal();
+    if (heart.audioTrackId) stopAudio = playFlamingHeartBackground(heart.audioTrackId, dialog);
+}
+
+function playFlamingHeartBackground(trackId, dialog) {
+    const player = document.createElement("audio"), status = document.createElement("small"), play = document.createElement("button"), controls = document.createElement("div");
+    player.loop = true; player.volume = .45; player.preload = "auto";
+    play.type = "button"; play.textContent = "Play background audio"; play.disabled = true;
+    status.textContent = "Loading background audio…"; controls.className = "flamingHeartAudio"; controls.append(play, status, player);
+    dialog.insertBefore(controls, dialog.querySelector(".flamingHeartQuick"));
+    let active = true, started = false, url = null, pausedPlayer = null;
+    const attempt = () => player.play().catch(() => {
+        if (active) { play.hidden = false; status.textContent = "Tap Play to start the background audio."; }
+    });
+    player.addEventListener("playing", () => {
+        if (!active) return;
+        started = true;
+        if (audioSession.player && !audioSession.player.paused) { pausedPlayer = audioSession.player; pausedPlayer.pause(); }
+        status.textContent = "Background audio is playing"; play.hidden = true;
+    });
+    const resume = () => { if (active && started && player.paused && document.visibilityState === "visible") void attempt(); };
+    player.addEventListener("pause", resume);
+    document.addEventListener("visibilitychange", resume);
+    play.addEventListener("click", () => { if (player.paused) void attempt(); });
+    getLocalAudioTrack(trackId).then((track) => {
+        if (!active) return;
+        if (!track?.blob) throw new Error("The selected audio is unavailable on this device.");
+        url = URL.createObjectURL(track.blob); player.src = url; play.disabled = false; play.title = track.name || "";
+        void attempt();
+    }).catch((error) => { if (active) status.textContent = error.message || "Could not load the background audio."; });
+    return (restoreAudio) => {
+        active = false; document.removeEventListener("visibilitychange", resume); player.pause(); player.removeAttribute("src"); player.load(); if (url) URL.revokeObjectURL(url);
+        if (restoreAudio && pausedPlayer && pausedPlayer === audioSession.player && audioSession.enabled && !audioSession.userPaused) void pausedPlayer.play().catch(() => {});
+    };
+}
+
+function isFlamingHeartEmoji(value) { return /\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Emoji_Modifier}|\u20e3/u.test(value); }
 function getAuctionMarketData(serverId = getActiveServer()?.id, hearts = getAuctionBlackHearts(serverId)) {
     const scores = new Map(getThisOrThatInsights(serverId).images.map(({ ref, score, games }) => [auctionPhotoKey(ref), 62.5 + 37.5 * score / (games + 4)]));
     const purchases = new Map();
@@ -4220,7 +4718,7 @@ function auctionMarketBreakdown(item, data, message = auctionPhotoMessage(item.r
     const key = auctionPhotoKey(item.ref), rankValue = data.scores.get(key) ?? 62.5;
     const paid = data.purchases.get(key)?.price ?? (item.price == null ? NaN : Number(item.price));
     const price = Number.isFinite(paid) && paid >= 0 ? paid : null;
-    const heart = data.hearts.get(key), reactions = auctionBlackHeartReactions(message, Boolean(heart)).size;
+    const heart = data.hearts.get(key), reactions = getPhotoReactionEmojis(item.ref, message, true, Boolean(heart), data.flamingPhotoKeys?.has(key)).size;
     const growth = (heart?.accruedCents || 0) / 100;
     return { price, rankValue, reactions, growth, value: Math.round((price === null ? rankValue : price / 2 + rankValue / 2) + 5 * reactions) + growth };
 }
@@ -4277,7 +4775,7 @@ function chooseAuctionBlackHeart(bidder, cards, ownerBalance, cost, market, reac
     return null;
 }
 
-function prepareAuctionBlackHearts(game) {
+function prepareAuctionBlackHearts(game, flamingGallery = [], flamingAudio = []) {
     const { serverId } = game, settings = state.structure.settings;
     const all = settings.auctionBlackHearts || [], previous = getAuctionBlackHearts(serverId), market = getAuctionMarketData(serverId, previous);
     let ownership = settings.auctionOwnership || [];
@@ -4286,19 +4784,24 @@ function prepareAuctionBlackHearts(game) {
         if (!cardsByBidder.has(item.ownerId)) cardsByBidder.set(item.ownerId, []);
         cardsByBidder.get(item.ownerId).push(item);
         const key = auctionPhotoKey(item.ref);
-        reactionIndex.set(key, auctionBlackHeartReactions(auctionPhotoMessage(item.ref), market.hearts.has(key)));
+        reactionIndex.set(key, getPhotoReactionEmojis(item.ref, auctionPhotoMessage(item.ref), true, market.hearts.has(key)));
     });
     const hearts = previous.map((heart) => {
         const key = auctionPhotoKey(heart.ref);
-        if (!reactionIndex.has(key)) reactionIndex.set(key, auctionBlackHeartReactions(auctionPhotoMessage(heart.ref), true));
+        if (!reactionIndex.has(key)) reactionIndex.set(key, getPhotoReactionEmojis(heart.ref, auctionPhotoMessage(heart.ref), true, true));
         const lastGrowthCents = auctionBlackHeartGrowth(heart.ref, cardsByBidder.get(heart.bidderId) || [], reactionIndex);
         const updated = { ...heart, lastGrowthCents, accruedCents: (heart.accruedCents || 0) + lastGrowthCents };
         market.hearts.set(key, updated);
         return updated;
     });
     const held = new Set(), events = [], at = new Date().toISOString();
+    const flaming = prepareAuctionFlamingHearts(game, flamingGallery, balances, cardsByBidder, market, events, at, flamingAudio);
+    if (flaming.acquired.length) {
+        ownership = [...ownership.filter((item) => item.serverId !== serverId || !flaming.reset.has(item.ownerId)), ...flaming.acquired.map(({ item }) => item)];
+        market.flamingPhotoKeys = new Set(flaming.hearts.map(({ ref }) => auctionPhotoKey(ref)));
+    }
     const bidders = getAuctionBidders(serverId), participants = new Set(game.bidders.map((bidder) => bidder.id));
-    shuffledCopy(bidders.filter((bidder) => participants.has(bidder.id))).forEach((bidder) => {
+    shuffledCopy(bidders.filter((bidder) => participants.has(bidder.id) && !flaming.reset.has(bidder.id))).forEach((bidder) => {
         const cost = auctionBlackHeartCost(hearts.length);
         const choice = chooseAuctionBlackHeart(bidder, cardsByBidder.get(bidder.id) || [], balances[bidder.id] || 0, cost, market, reactionIndex);
         if (!choice) return;
@@ -4320,19 +4823,24 @@ function prepareAuctionBlackHearts(game) {
         }
     });
     const portfolioCents = Object.fromEntries(["john", ...bidders.map(({ id }) => id)].map((id) => [id, 0]));
+    const designationMessages = new Map(flaming.acquired.map(({ item, message }) => [auctionPhotoKey(item.ref), message]));
     ownership.forEach((item) => {
-        if (item.serverId === serverId && Object.hasOwn(portfolioCents, item.ownerId)) portfolioCents[item.ownerId] += Math.round(auctionMarketValue(item, market) * 100);
+        if (item.serverId === serverId && Object.hasOwn(portfolioCents, item.ownerId)) {
+            const value = auctionMarketBreakdown(item, market, designationMessages.get(auctionPhotoKey(item.ref))).value;
+            portfolioCents[item.ownerId] += Math.round(value * 100);
+        }
     });
     const changes = {
         auctionBlackHearts: [...all.filter((heart) => heart.serverId !== serverId), ...hearts], auctionOwnership: ownership,
         auctionBalances: { ...(settings.auctionBalances || {}), [serverId]: balances },
         auctionValueHistory: [...(settings.auctionValueHistory || []), { serverId, auctionId: game.auctionId, at, portfolioCents }]
     };
-    if (held.size) {
-        const refs = ownership.filter((item) => item.serverId === serverId && held.has(auctionPhotoKey(item.ref))).map((item) => item.ref);
-        changes.auctionTrades = invalidateAuctionTradesForRefs(serverId, refs);
-        changes.auctionMarketProposals = invalidateAuctionMarketProposals(serverId, refs);
-        changes.auctionConsignments = (settings.auctionConsignments || []).filter((item) => item.serverId !== serverId || !held.has(auctionPhotoKey(item.ref)));
+    if (flaming.reset.size) changes.auctionFlamingHearts = flaming.hearts;
+    if (held.size || flaming.reset.size) {
+        const refs = events.map((event) => event.ref);
+        changes.auctionTrades = invalidateAuctionTradesForRefs(serverId, refs).map((trade) => trade.serverId === serverId && trade.status === "pending" && (flaming.reset.has(trade.fromOwnerId) || flaming.reset.has(trade.toOwnerId)) ? { ...trade, status: "stale", resolvedAt: at } : trade);
+        changes.auctionMarketProposals = invalidateAuctionMarketProposals(serverId, refs).map((offer) => offer.serverId === serverId && offer.status === "pending" && flaming.reset.has(offer.ownerId) ? { ...offer, status: "stale", resolvedAt: at } : offer);
+        changes.auctionConsignments = (settings.auctionConsignments || []).filter((item) => item.serverId !== serverId || (!held.has(auctionPhotoKey(item.ref)) && !flaming.reset.has(item.sellerId)));
         changes.auctionOwnershipEvents = [...(settings.auctionOwnershipEvents || []), ...events];
     }
     return changes;
@@ -4735,8 +5243,10 @@ async function submitJohnAuctionTrade(targetId, giveRef, wantRef) {
 function proposeAuctionMarketSale(bidder, ownership, proposals, serverId, values = getAuctionTradeValues()) {
     if (!bidder || proposals.some((item) => item.serverId === serverId && item.ownerId === bidder.id && item.status === "pending" && auctionTradeOwnerHas(ownership, serverId, bidder.id, item.ref))) return null;
     const owned = ownership.filter((item) => item.serverId === serverId && item.ownerId === bidder.id); if (owned.length < 2) return null;
-    const candidates = owned.map((item) => ({ item, score: auctionPersonalScore(bidder, item.ref, values) * (.9 + Math.random() * .2) })).sort((a, b) => a.score - b.score);
-    const item = candidates[0].item, amount = Math.floor(auctionMarketValue(item) * .6);
+    const candidates = owned.filter((item) => item.acquiredVia !== "flaming-heart-designation" && !flamingHeartForPhoto(item.ref)).map((item) => ({ item, score: auctionPersonalScore(bidder, item.ref, values) * (.9 + Math.random() * .2) })).sort((a, b) => a.score - b.score);
+    const item = candidates[0]?.item;
+    if (!item) return null;
+    const amount = Math.floor(auctionMarketValue(item) * .6);
     return { id: newLocalGameRecordId(), serverId, ownerId: bidder.id, ref: structuredClone(item.ref), amount, status: "pending", createdAt: new Date().toISOString() };
 }
 async function requestAuctionMarketProposal(ownerId) {
@@ -4751,7 +5261,7 @@ async function resolveAuctionMarketProposal(id, approve) {
     if (approve && getSavedAuctionSession(serverId)) { alert("Finish or discard the current auction before approving a market sale."); return; }
     if (approve && !confirm(`Approve ${getAuctionOwnerName(proposal.ownerId)}'s sale for $${proposal.amount}? The photo returns to the market; the original remains in its channel.`)) return;
     state.auctionTradeBusy = true;
-    try { let outcome = "declined"; await saveAuctionChanges(() => { const ownership = state.structure.settings.auctionOwnership || [], valid = Number.isSafeInteger(proposal.amount) && proposal.amount >= 0 && auctionTradeOwnerHas(ownership, serverId, proposal.ownerId, proposal.ref); if (approve && getSavedAuctionSession(serverId)) throw new Error("Finish or discard the current auction before approving a sale."); outcome = !approve ? "declined" : valid ? "accepted" : "stale"; const changes = { auctionMarketProposals: (state.structure.settings.auctionMarketProposals || []).map((item) => item.id === id && item.serverId === serverId ? { ...item, status: outcome, resolvedAt: new Date().toISOString() } : item) }; if (outcome === "accepted") { const balances = { ...(state.structure.settings.auctionBalances || {}) }, local = { ...(balances[serverId] || {}) }; local[proposal.ownerId] = Math.min(Number.MAX_SAFE_INTEGER, (Number(local[proposal.ownerId]) || 0) + proposal.amount); balances[serverId] = local; Object.assign(changes, { auctionOwnership: ownership.filter((item) => !(item.serverId === serverId && item.ownerId === proposal.ownerId && auctionPhotoKey(item.ref) === auctionPhotoKey(proposal.ref))), auctionBalances: balances, auctionTrades: invalidateAuctionTradesForRefs(serverId, [proposal.ref]), auctionConsignments: (state.structure.settings.auctionConsignments || []).filter((item) => item.serverId !== serverId || auctionPhotoKey(item.ref) !== auctionPhotoKey(proposal.ref)), auctionOwnershipEvents: [...(state.structure.settings.auctionOwnershipEvents || []), { id: newLocalGameRecordId(), serverId, ref: structuredClone(proposal.ref), fromOwnerId: proposal.ownerId, toOwnerId: null, type: "market-sale", price: proposal.amount, createdAt: new Date().toISOString() }] }); } return changes; }); state.auctionTradeNotice = outcome === "accepted" ? `Sale approved. ${getAuctionOwnerName(proposal.ownerId)} received $${proposal.amount}; the original photo stays in its channel.` : outcome === "declined" ? "Sale proposal declined. Nothing changed ownership." : "Sale proposal expired because ownership changed."; state.auctionTradeBusy = false; render(); } catch (error) { console.error(error); alert(error.message || "Could not save the decision. Nothing changed."); } finally { state.auctionTradeBusy = false; }
+    try { let outcome = "declined"; await saveAuctionChanges(() => { const ownership = state.structure.settings.auctionOwnership || [], valid = Number.isSafeInteger(proposal.amount) && proposal.amount >= 0 && !flamingHeartForPhoto(proposal.ref) && auctionTradeOwnerHas(ownership, serverId, proposal.ownerId, proposal.ref); if (approve && getSavedAuctionSession(serverId)) throw new Error("Finish or discard the current auction before approving a sale."); outcome = !approve ? "declined" : valid ? "accepted" : "stale"; const changes = { auctionMarketProposals: (state.structure.settings.auctionMarketProposals || []).map((item) => item.id === id && item.serverId === serverId ? { ...item, status: outcome, resolvedAt: new Date().toISOString() } : item) }; if (outcome === "accepted") { const balances = { ...(state.structure.settings.auctionBalances || {}) }, local = { ...(balances[serverId] || {}) }; local[proposal.ownerId] = Math.min(Number.MAX_SAFE_INTEGER, (Number(local[proposal.ownerId]) || 0) + proposal.amount); balances[serverId] = local; Object.assign(changes, { auctionOwnership: ownership.filter((item) => !(item.serverId === serverId && item.ownerId === proposal.ownerId && auctionPhotoKey(item.ref) === auctionPhotoKey(proposal.ref))), auctionBalances: balances, auctionTrades: invalidateAuctionTradesForRefs(serverId, [proposal.ref]), auctionConsignments: (state.structure.settings.auctionConsignments || []).filter((item) => item.serverId !== serverId || auctionPhotoKey(item.ref) !== auctionPhotoKey(proposal.ref)), auctionOwnershipEvents: [...(state.structure.settings.auctionOwnershipEvents || []), { id: newLocalGameRecordId(), serverId, ref: structuredClone(proposal.ref), fromOwnerId: proposal.ownerId, toOwnerId: null, type: "market-sale", price: proposal.amount, createdAt: new Date().toISOString() }] }); } return changes; }); state.auctionTradeNotice = outcome === "accepted" ? `Sale approved. ${getAuctionOwnerName(proposal.ownerId)} received $${proposal.amount}; the original photo stays in its channel.` : outcome === "declined" ? "Sale proposal declined. Nothing changed ownership." : "Sale proposal expired because ownership changed."; state.auctionTradeBusy = false; render(); } catch (error) { console.error(error); alert(error.message || "Could not save the decision. Nothing changed."); } finally { state.auctionTradeBusy = false; }
 }
 
 function getPendingAuctionMarketSales() {
@@ -4773,21 +5283,18 @@ function renderAuctionMarketInbox() {
 
 let auctionOwnerCache = { records: null, serverId: null, map: new Map() };
 function addAuctionOwnerBadge(element, ref) {
-    const heart = auctionBlackHeartForPhoto(ref);
-    if (heart) {
-        const reaction = document.createElement("span"); reaction.className = "auctionBlackHeartReaction"; reaction.textContent = AUCTION_BLACK_HEART;
-        reaction.title = "Black Heart"; reaction.setAttribute("aria-label", "Black Heart reaction"); element.appendChild(reaction);
-    }
+    element.classList.toggle("auctionBlackHeartPhoto", Boolean(auctionBlackHeartForPhoto(ref)));
     if (state.structure.settings.showAuctionOwners === false) return;
     const records = state.structure.settings.auctionOwnership || [], serverId = getActiveServer()?.id;
     if (auctionOwnerCache.records !== records || auctionOwnerCache.serverId !== serverId) {
-        auctionOwnerCache = { records, serverId, map: new Map(records.filter((item) => item.serverId === serverId).map((item) => [auctionPhotoKey(item.ref), item])) };
+        auctionOwnerCache = { records, serverId, map: new Map(records.map((item) => [auctionPhotoKey(item.ref), item])) };
     }
     const owner = auctionOwnerCache.map.get(auctionPhotoKey(ref));
     if (!owner) return;
     const hash = [...owner.ownerId].reduce((value, char) => (value * 31 + char.charCodeAt(0)) % 360, 0);
     element.classList.add("auctionOwnedPhoto"); element.style.setProperty("--auction-owner-color", `hsl(${hash} 70% 60%)`);
-    const badge = document.createElement("span"); badge.className = "auctionOwnerBadge"; badge.textContent = `◈ ${getAuctionOwnerName(owner.ownerId)}`; element.appendChild(badge);
+    const name = owner.serverId === serverId || owner.ownerId === "john" || owner.ownerId === AUCTION_HEART_ESCROW ? getAuctionOwnerName(owner.ownerId) : getAuctionBidders(owner.serverId).find((item) => item.id === owner.ownerId)?.name || getArchivedAuctionBidders(owner.serverId).find((item) => item.bidder.id === owner.ownerId)?.bidder.name || "Former bidder";
+    const badge = document.createElement("span"); badge.className = "auctionOwnerBadge"; badge.textContent = `◈ ${name}`; element.appendChild(badge);
 }
 
 let auctionChangesQueue = Promise.resolve();
@@ -4811,7 +5318,7 @@ function saveAuctionChanges(changes, options = {}) {
 function buildNuclearAuctionResetPatch(settings) {
     const patch = {};
     Object.entries(settings || {}).forEach(([key, value]) => { if (!key.startsWith("auction") || key === "auctionFreshStartVersion") return; patch[key] = Array.isArray(value) ? [] : value && typeof value === "object" ? {} : typeof value === "boolean" ? false : typeof value === "number" ? 0 : typeof value === "string" ? "" : null; });
-    Object.assign(patch, { auctionBidders: [], auctionArchivedBidders: [], auctionOwnership: [], auctionHistory: [], auctionTrades: [], auctionMarketProposals: [], auctionConsignments: [], auctionOwnershipEvents: [], auctionDinnerHistory: [], auctionExhibitionHistory: [], auctionMilestones: [], auctionSeasonCompletions: [], auctionBlackHearts: [], auctionValueHistory: [], auctionBalances: {}, auctionSessions: {}, auctionRelationshipOverrides: {}, auctionScrapbookEdits: {}, auctionSeasonSizes: {}, auctionEconomy: {}, auctionPersonalitySettings: {}, auctionConsignment: {}, auctionRosterTopCount: 25, allowAuctionBotTrades: false, showAuctionOwners: true, auctionFreshStartVersion: 127 });
+    Object.assign(patch, { auctionBidders: [], auctionArchivedBidders: [], auctionOwnership: [], auctionHistory: [], auctionTrades: [], auctionMarketProposals: [], auctionConsignments: [], auctionOwnershipEvents: [], auctionDinnerHistory: [], auctionExhibitionHistory: [], auctionMilestones: [], auctionSeasonCompletions: [], auctionBlackHearts: [], auctionFlamingHearts: [], auctionFlamingRewards: [], auctionFlamingReactions: {}, auctionValueHistory: [], auctionBalances: {}, auctionSessions: {}, auctionRelationshipOverrides: {}, auctionScrapbookEdits: {}, auctionSeasonSizes: {}, auctionEconomy: {}, auctionPersonalitySettings: {}, auctionConsignment: {}, auctionRosterTopCount: 25, allowAuctionBotTrades: false, showAuctionOwners: true, auctionFreshStartVersion: 127 });
     return patch;
 }
 async function nuclearResetAuctionData() {
@@ -4819,7 +5326,7 @@ async function nuclearResetAuctionData() {
     state.auctionNuclearResetBusy = true;
     try {
         await saveAuctionChanges(() => buildNuclearAuctionResetPatch(state.structure.settings), { duringNuclearReset: true });
-        try { stopAuctionSlideshow(); stopAuctionDinner(); stopPunishmentChallenge(); state.auctionBlackHeartResolution?.close(false); } catch (error) { console.warn("Auction data was reset, but playback could not be stopped cleanly:", error); }
+        try { stopAuctionSlideshow(); stopAuctionDinner(); stopPunishmentChallenge(); state.auctionBlackHeartResolution?.close(false); state.flamingRewardDialog?.close(); state.flamingHeartZone?.close(); } catch (error) { console.warn("Auction data was reset, but playback could not be stopped cleanly:", error); }
         Object.assign(state.blindAuction, { screen: "setup", serverId: null, sequence: [], results: [], index: 0, saving: false, pendingAuction: null, consignmentLots: {}, slideshow: null });
         state.auctionExhibition = null; state.auctionDinner = null; state.punishmentChallenge = null; state.personalityGame = null; state.auctionPersonalityDraft = null; state.auctionTradeDraft = null; state.auctionPersonalityNotice = "All auction data was reset across every server.";
         return true;
@@ -5035,6 +5542,7 @@ function createOpenAuctionLot(game) {
     return lot;
 }
 function canBidOnAuctionLot(game, refs = auctionLotRefs(game)) {
+    if (refs.some((ref) => flamingHeartForPhoto(ref))) return false;
     return auctionRoundType(game) === "choice" ? refs.some((ref) => findAttachment(ref)) : refs.length > 0 && refs.every((ref) => findAttachment(ref));
 }
 function auctionBotRaiseIncrement(required) { return required >= 10 ? Math.max(1, Math.floor(required * .08)) : 0; }
@@ -5165,7 +5673,7 @@ async function resolveAuctionBid(amount, expectedIndex, openLot = null, choiceIn
     const format = auctionRoundType(game), refs = auctionLotRefs(game);
     const minimum = format === "reserve" ? Math.max(1, Number(game.auctionFormat.minimum) || 5) : 1;
     if (amount > 0 && amount < minimum) { alert(`This auction requires a minimum bid of $${minimum}, or you can pass.`); return; }
-    if (!refs.length) return;
+    if (!refs.length || refs.some((ref) => flamingHeartForPhoto(ref))) return;
     const consignment = game.consignmentLots?.[auctionPhotoKey(refs[0])];
     if (consignment?.sellerId === "john" && amount > 0) { alert("You cannot bid on your own consignment."); return; }
     game.saving = true; renderMessages();
@@ -5205,8 +5713,9 @@ async function resolveAuctionBid(amount, expectedIndex, openLot = null, choiceIn
         await saveAuctionChanges(() => {
             const settings = state.structure.settings, before = settings.auctionOwnership || [];
             const keys = new Set((winner ? wonRefs : refs).map(auctionPhotoKey));
-            const held = before.filter((item) => item.serverId === game.serverId && keys.has(auctionPhotoKey(item.ref)));
-            if (consignment ? !held.some((item) => item.ownerId === consignment.sellerId) : held.length) throw new Error("Photo ownership changed during this auction. End the auction and review the collection. No bid was charged.");
+            const held = before.filter((item) => keys.has(auctionPhotoKey(item.ref)));
+            const reserved = reservedFlamingPhotoKeys(settings);
+            if (refs.some((ref) => flamingHeartForPhoto(ref)) || (consignment ? !held.some((item) => item.serverId === game.serverId && item.ownerId === consignment.sellerId) : held.length || [...keys].some((key) => reserved.has(key)))) throw new Error("Photo ownership changed during this auction. End the auction and review the collection. No bid was charged.");
             const hearts = (settings.auctionBlackHearts || []).map((heart) => {
                 if (heart.serverId !== game.serverId) return heart;
                 const balance = Number(balances[heart.bidderId]) || 0;
@@ -5234,7 +5743,7 @@ async function resolveAuctionBid(amount, expectedIndex, openLot = null, choiceIn
 function getSecondChanceAuctionRefs(game) {
     if (game.screen !== "reveal" || game.index !== game.sequence.length || game.secondChanceStart != null) return [];
     if (game.remaining < 1 && !Object.values(game.balances).some((value) => value >= 1)) return [];
-    const held = new Set(getAuctionOwnership().map((item) => auctionPhotoKey(item.ref))), seen = new Set();
+    const held = unavailableFlamingPhotoKeys(), seen = new Set();
     return game.results.filter((round) => !round.ownerId && !round.sellerId).flatMap((round) => round.lotRefs || [round.ref]).filter((ref) => {
         const key = auctionPhotoKey(ref);
         if (!ref || seen.has(key) || held.has(key)) return false;
@@ -5264,7 +5773,7 @@ async function startAuctionSecondChance() {
     try {
         await saveAuctionChanges(() => {
             const sessions = state.structure.settings.auctionSessions || {};
-            if (sessions[game.serverId]?.auctionId !== game.auctionId || sessions[game.serverId].secondChanceStart != null) throw new Error("This auction session has changed. Reopen it to continue.");
+            if (sessions[game.serverId]?.auctionId !== game.auctionId || sessions[game.serverId].secondChanceStart != null || refs.some((ref) => flamingHeartForPhoto(ref))) throw new Error("This auction session has changed. Reopen it to continue.");
             return { auctionSessions: { ...sessions, [game.serverId]: session } };
         });
         if (state.blindAuction === game) Object.assign(game, next);
@@ -5302,13 +5811,21 @@ async function continueAuctionAfterReveal() {
 
 async function finishCompletedAuction(game) {
     const { serverId, auctionId } = game;
-    await ensureAuctionPhotoRefsLoaded([...getAuctionOwnership(serverId), ...getAuctionBlackHearts(serverId)].map((item) => item.ref));
+    const owned = getAuctionOwnership(serverId);
+    await ensureAuctionPhotoRefsLoaded([...owned, ...getAuctionBlackHearts(serverId)].map((item) => item.ref));
+    const market = getAuctionMarketData(serverId), cash = getAuctionBalances(serverId);
+    const couldQualify = game.bidders.some(({ id }) => {
+        const cards = owned.filter((item) => item.ownerId === id);
+        const possibleGrowth = cards.filter((item) => market.hearts.has(auctionPhotoKey(item.ref))).length * (690 + 500 * owned.length);
+        return flamingHeartAssetCents(cards, cash[id], market) + possibleGrowth > 500000;
+    });
+    const [flamingGallery, flamingAudio] = couldQualify ? await Promise.all([loadFlamingHeartGallery(), getFlamingHeartAudioChoices()]) : [[], []];
     await saveAuctionChanges(() => {
         const settings = state.structure.settings, sessions = { ...(settings.auctionSessions || {}) };
         if (sessions[serverId]?.auctionId !== auctionId) throw new Error("This auction session has changed. Reopen it to continue.");
         delete sessions[serverId];
         if ((settings.auctionSeasonCompletions || []).some((entry) => entry.serverId === serverId && entry.auctionId === auctionId)) return { auctionSessions: sessions };
-        const changes = { auctionSessions: sessions, ...prepareAuctionBlackHearts(game) };
+        const changes = { auctionSessions: sessions, ...prepareAuctionBlackHearts(game, flamingGallery, flamingAudio) };
         const balances = changes.auctionBalances[serverId];
         const finalGame = { ...game, remaining: balances.john ?? game.remaining, balances: Object.fromEntries(game.bidders.map(({ id }) => [id, balances[id] ?? game.balances[id]])) };
         changes.auctionSeasonCompletions = recordAuctionSeasonCompletion(finalGame);
@@ -5917,10 +6434,14 @@ function getAuctionPhotoHistory(ref) {
         const giving = auctionTradeRefs(item, "give").some(matches);
         events.push({ date: item.resolvedAt || item.createdAt, text: `${name(giving ? item.fromOwnerId : item.toOwnerId)} traded it to ${name(giving ? item.toOwnerId : item.fromOwnerId)}.` });
     });
-    (settings.auctionOwnershipEvents || []).filter((item) => matches(item.ref)).forEach((item) => events.push({ date: item.createdAt, text: item.type === "heart-escrow" ? `${name(item.fromOwnerId)} put it into Black Heart escrow.` : item.type === "heart-claim" ? "John claimed it from a Black Heart exchange." : item.type === "market-sale" ? `${name(item.fromOwnerId)} sold it to the market for $${Number(item.price) || 0}.` : item.type === "release" ? `Admin released it from ${name(item.fromOwnerId)} for re-auction.` : `Admin transferred it from ${name(item.fromOwnerId)} to ${name(item.toOwnerId)}.` }));
+    (settings.auctionOwnershipEvents || []).filter((item) => matches(item.ref)).forEach((item) => events.push({ date: item.createdAt, text: item.type === "flaming-release" ? `${name(item.fromOwnerId)} released it to activate a Flaming Heart.` : item.type === "flaming-claim" ? `${name(item.toOwnerId)} picked it as a Flaming Heart reward.` : item.type === "heart-escrow" ? `${name(item.fromOwnerId)} put it into Black Heart escrow.` : item.type === "heart-claim" ? "John claimed it from a Black Heart exchange." : item.type === "market-sale" ? `${name(item.fromOwnerId)} sold it to the market for $${Number(item.price) || 0}.` : item.type === "release" ? `Admin released it from ${name(item.fromOwnerId)} for re-auction.` : `Admin transferred it from ${name(item.fromOwnerId)} to ${name(item.toOwnerId)}.` }));
     (settings.auctionBlackHearts || []).filter((heart) => matches(heart.ref)).forEach((heart) => {
         events.push({ date: heart.createdAt, text: `${heart.bidderName || name(heart.bidderId)} bought a Black Heart for this photo.` });
         if (heart.resolvedAt) events.push({ date: heart.resolvedAt, text: "John resolved the Black Heart and claimed the held payment." });
+    });
+    (settings.auctionFlamingHearts || []).filter((heart) => matches(heart.ref)).forEach((heart) => {
+        const action = heart.acquiredOnDesignation ? "claimed this photo by giving it a Flaming Heart" : "marked this photo with a Flaming Heart";
+        events.push({ date: heart.createdAt, text: `${heart.bidderName || name(heart.bidderId)} ${action}.` });
     });
     return events.sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
 }
@@ -5982,9 +6503,11 @@ function startAuctionSlideshow() {
 function auctionImageCard(ref, caption) {
     const card = document.createElement("article"); card.className = "blindAuctionResult";
     const attachment = findAttachment(ref);
-    if (attachment) { const img = document.createElement("img"); setRenderedImageSource(img, attachment); img.alt = attachment.note || attachment.name || "Auction photo"; img.addEventListener("click", () => openImageViewer(attachment, img.alt, [{ attachment, alt: img.alt, ref }])); card.appendChild(img); }
+    if (attachment) { const img = document.createElement("img"); setRenderedImageSource(img, attachment, { ref }); img.alt = attachment.note || attachment.name || "Auction photo"; img.addEventListener("click", () => openImageViewer(attachment, img.alt, [{ attachment, alt: img.alt, ref }])); card.appendChild(img); }
     else card.appendChild(emptyPanel("The original photo could not be found."));
-    const label = document.createElement("strong"); label.textContent = caption; card.appendChild(label); addAuctionOwnerBadge(card, ref); return card;
+    const label = document.createElement("strong"); label.textContent = caption; card.appendChild(label);
+    renderPhotoReactions(card, ref, undefined);
+    addAuctionOwnerBadge(card, ref); return card;
 }
 
 function renderAuctionTradePicker(ownerId, draft, side, items) {
@@ -6062,16 +6585,17 @@ function renderAuctionTradeInbox(ownerId) {
 }
 
 function createAuctionRosterCard(item, ownerId, favoriteKeys, marketData) {
-    const card = auctionImageCard(item.ref, item.acquiredVia === "trade" ? "Acquired in a trade" : item.acquiredVia === "admin" ? "Transferred by admin" : item.acquiredVia === "black-heart" ? "Claimed from a Black Heart" : item.acquiredVia === "bundle" ? `Bundle price share $${item.price}` : `Won for $${item.price}`);
+    const flamingHeart = flamingHeartForPhoto(item.ref);
+    const card = auctionImageCard(item.ref, item.acquiredVia === "trade" ? "Acquired in a trade" : item.acquiredVia === "admin" ? "Transferred by admin" : item.acquiredVia === "black-heart" ? "Claimed from a Black Heart" : item.acquiredVia === "flaming-heart" ? "Flaming Heart reward" : item.acquiredVia === "flaming-heart-designation" ? "Claimed by designating a Flaming Heart" : item.acquiredVia === "bundle" ? `Bundle price share $${item.price}` : `Won for $${item.price}`);
     const estimate = auctionMarketValue(item, marketData), value = document.createElement("small");
     value.textContent = `Market value: $${estimate.toLocaleString()}`; card.appendChild(value);
     const bidder = getAuctionBidders().find((entry) => entry.id === ownerId);
     if (bidder) { const fit = auctionInterestMatches(bidder, item.ref), details = document.createElement("details"); details.className = "auctionPhotoFit"; const summary = document.createElement("summary"); summary.textContent = `Taste fit: ${fit.factor >= 1.3 ? "strong" : fit.factor > 1 ? "some interest" : "no known match"} · ×${fit.factor.toFixed(2)}`; const text = document.createElement("p"); text.textContent = `${fit.matches.length ? `Matching interests: ${fit.matches.map((match) => `${match.label} (+${Math.round((match.weight - 1) * 100)}%)`).join(" · ")}.` : "No saved interests match the available information."}${fit.metadataLoaded ? "" : " Tags and reactions could not be checked until the original note loads."} This describes tastes, not the full bid or roster score.`; details.append(summary, text); card.appendChild(details); }
     if (bidder) { const key = auctionPhotoKey(item.ref), favorites = favoriteKeys || new Set(getAuctionPersonalFavorites(bidder).map(auctionPhotoKey)), selected = favorites.has(key), favorite = document.createElement("button"); favorite.type = "button"; favorite.textContent = selected ? "★ Remove personal favorite" : "☆ Make personal favorite"; favorite.setAttribute("aria-pressed", String(selected)); favorite.addEventListener("click", async () => { const current = getAuctionBidders().find((entry) => entry.id === ownerId); if (!current || !getAuctionOwnership().some((entry) => entry.ownerId === ownerId && auctionPhotoKey(entry.ref) === key)) return; const overrides = { ...(current.personality?.favoriteOverrides || {}) }, ownedKeys = new Set(getAuctionOwnership().filter((entry) => entry.ownerId === ownerId).map((entry) => auctionPhotoKey(entry.ref))); if (!selected && Object.entries(overrides).filter(([id, value]) => ownedKeys.has(id) && value === "favorite").length >= 5) { alert("Up to five photos can be manually pinned as favorites. Unpin one first."); return; } overrides[key] = selected ? "excluded" : "favorite"; favorite.disabled = true; try { await saveAuctionChanges({ auctionBidders: (state.structure.settings.auctionBidders || []).map((entry) => entry.id === ownerId ? { ...entry, personality: { ...(entry.personality || {}), favoriteOverrides: overrides } } : entry) }); if (state.activeView.type === "auctionOwner" && state.activeView.id === ownerId) renderMessages(); } catch (error) { console.error(error); favorite.disabled = false; alert("Could not save this favorite."); } }); card.appendChild(favorite); }
     const source = document.createElement("button"); source.type = "button"; source.textContent = "Open source"; source.addEventListener("click", () => openPhotoSource(item.ref)); card.appendChild(source);
-    if (ownerId === "john") { const market = document.createElement("button"); market.type = "button"; const proceeds = Math.floor(estimate * .6); market.textContent = `Sell to market · $${proceeds}`; market.disabled = Boolean(getSavedAuctionSession(item.serverId)); market.addEventListener("click", async () => { if (state.auctionTradeBusy || getSavedAuctionSession(item.serverId)) return; const currentValue = Math.floor(auctionMarketValue(item) * .6); if (!confirm(`Sell this photo back to the market for $${currentValue} (60% of its current market value, rounded down)? The original photo stays in its channel and becomes eligible for re-auction.`)) return; state.auctionTradeBusy = true; market.disabled = true; try { await saveAuctionChanges(() => { const ownership = state.structure.settings.auctionOwnership || []; if (getSavedAuctionSession(item.serverId) || !auctionTradeOwnerHas(ownership, item.serverId, "john", item.ref)) throw new Error("This photo is no longer available for sale."); const balances = { ...(state.structure.settings.auctionBalances || {}) }, local = { ...(balances[item.serverId] || {}) }; local.john = Math.min(Number.MAX_SAFE_INTEGER, (Number(local.john) || 0) + currentValue); balances[item.serverId] = local; return { auctionOwnership: ownership.filter((entry) => !(entry.serverId === item.serverId && entry.ownerId === "john" && auctionPhotoKey(entry.ref) === auctionPhotoKey(item.ref))), auctionBalances: balances, auctionTrades: invalidateAuctionTradesForRefs(item.serverId, [item.ref]), auctionConsignments: (state.structure.settings.auctionConsignments || []).filter((entry) => entry.serverId !== item.serverId || auctionPhotoKey(entry.ref) !== auctionPhotoKey(item.ref)), auctionOwnershipEvents: [...(state.structure.settings.auctionOwnershipEvents || []), { id: newLocalGameRecordId(), serverId: item.serverId, ref: structuredClone(item.ref), fromOwnerId: "john", toOwnerId: null, type: "market-sale", price: currentValue, createdAt: new Date().toISOString() }] }; }); state.auctionMarketNotice = `Sold to the market for $${currentValue}. The original photo remains in its channel.`; state.auctionTradeBusy = false; render(); } catch (error) { console.error("Market sale failed:", error); alert(error.message || "The sale could not be saved. Ownership and balance remain unchanged."); market.disabled = false; } finally { state.auctionTradeBusy = false; } }); card.appendChild(market); }
+    if (ownerId === "john" && !flamingHeart) { const market = document.createElement("button"); market.type = "button"; const proceeds = Math.floor(estimate * .6); market.textContent = `Sell to market · $${proceeds}`; market.disabled = Boolean(getSavedAuctionSession(item.serverId)); market.addEventListener("click", async () => { if (state.auctionTradeBusy || getSavedAuctionSession(item.serverId)) return; const currentValue = Math.floor(auctionMarketValue(item) * .6); if (!confirm(`Sell this photo back to the market for $${currentValue} (60% of its current market value, rounded down)? The original photo stays in its channel and becomes eligible for re-auction.`)) return; state.auctionTradeBusy = true; market.disabled = true; try { await saveAuctionChanges(() => { const ownership = state.structure.settings.auctionOwnership || []; if (getSavedAuctionSession(item.serverId) || flamingHeartForPhoto(item.ref) || !auctionTradeOwnerHas(ownership, item.serverId, "john", item.ref)) throw new Error("This photo is no longer available for sale."); const balances = { ...(state.structure.settings.auctionBalances || {}) }, local = { ...(balances[item.serverId] || {}) }; local.john = Math.min(Number.MAX_SAFE_INTEGER, (Number(local.john) || 0) + currentValue); balances[item.serverId] = local; return { auctionOwnership: ownership.filter((entry) => !(entry.serverId === item.serverId && entry.ownerId === "john" && auctionPhotoKey(entry.ref) === auctionPhotoKey(item.ref))), auctionBalances: balances, auctionTrades: invalidateAuctionTradesForRefs(item.serverId, [item.ref]), auctionConsignments: (state.structure.settings.auctionConsignments || []).filter((entry) => entry.serverId !== item.serverId || auctionPhotoKey(entry.ref) !== auctionPhotoKey(item.ref)), auctionOwnershipEvents: [...(state.structure.settings.auctionOwnershipEvents || []), { id: newLocalGameRecordId(), serverId: item.serverId, ref: structuredClone(item.ref), fromOwnerId: "john", toOwnerId: null, type: "market-sale", price: currentValue, createdAt: new Date().toISOString() }] }; }); state.auctionMarketNotice = `Sold to the market for $${currentValue}. The original photo remains in its channel.`; state.auctionTradeBusy = false; render(); } catch (error) { console.error("Market sale failed:", error); alert(error.message || "The sale could not be saved. Ownership and balance remain unchanged."); market.disabled = false; } finally { state.auctionTradeBusy = false; } }); card.appendChild(market); }
     const historyButton = document.createElement("button"); historyButton.type = "button"; historyButton.textContent = "Photo history"; historyButton.addEventListener("click", () => openAuctionPhotoHistory(item.ref)); card.appendChild(historyButton);
-    if (getAuctionConsignmentSettings().enabled) { const key = auctionPhotoKey(item.ref), listing = getAuctionConsignments(item.serverId).find((entry) => auctionPhotoKey(entry.ref) === key && entry.sellerId === ownerId), button = document.createElement("button"); button.type = "button"; button.textContent = listing ? "Remove consignment listing" : "List for consignment"; button.disabled = Boolean(getSavedAuctionSession(item.serverId)); button.title = button.disabled ? "Finish or discard the current auction before changing listings." : ""; button.addEventListener("click", async () => { if (getSavedAuctionSession(item.serverId) || state.auctionConsignmentBusy) return; if (!getAuctionOwnership().some((entry) => entry.serverId === item.serverId && entry.ownerId === ownerId && auctionPhotoKey(entry.ref) === key)) { alert("This photo is no longer owned by this seller."); return; } const entries = (state.structure.settings.auctionConsignments || []).filter((entry) => entry.serverId !== item.serverId || auctionPhotoKey(entry.ref) !== key); if (!listing) entries.push({ serverId: item.serverId, sellerId: ownerId, ref: structuredClone(item.ref), listedAt: new Date().toISOString() }); state.auctionConsignmentBusy = true; button.disabled = true; try { await saveAuctionChanges({ auctionConsignments: entries }); if (state.activeView.type === "auctionOwner" && state.activeView.id === ownerId) renderMessages(); } catch (error) { console.error(error); alert("Could not save the listing; ownership was not changed."); button.disabled = false; } finally { state.auctionConsignmentBusy = false; } }); card.appendChild(button); }
+    if (getAuctionConsignmentSettings().enabled && !flamingHeart) { const key = auctionPhotoKey(item.ref), listing = getAuctionConsignments(item.serverId).find((entry) => auctionPhotoKey(entry.ref) === key && entry.sellerId === ownerId), button = document.createElement("button"); button.type = "button"; button.textContent = listing ? "Remove consignment listing" : "List for consignment"; button.disabled = Boolean(getSavedAuctionSession(item.serverId)); button.title = button.disabled ? "Finish or discard the current auction before changing listings." : ""; button.addEventListener("click", async () => { if (getSavedAuctionSession(item.serverId) || state.auctionConsignmentBusy) return; if (!getAuctionOwnership().some((entry) => entry.serverId === item.serverId && entry.ownerId === ownerId && auctionPhotoKey(entry.ref) === key)) { alert("This photo is no longer owned by this seller."); return; } const entries = (state.structure.settings.auctionConsignments || []).filter((entry) => entry.serverId !== item.serverId || auctionPhotoKey(entry.ref) !== key); if (!listing) entries.push({ serverId: item.serverId, sellerId: ownerId, ref: structuredClone(item.ref), listedAt: new Date().toISOString() }); state.auctionConsignmentBusy = true; button.disabled = true; try { await saveAuctionChanges({ auctionConsignments: entries }); if (state.activeView.type === "auctionOwner" && state.activeView.id === ownerId) renderMessages(); } catch (error) { console.error(error); alert("Could not save the listing; ownership was not changed."); button.disabled = false; } finally { state.auctionConsignmentBusy = false; } }); card.appendChild(button); }
     const transfer = document.createElement("select"); transfer.setAttribute("aria-label", "Transfer photo to");
     [{ id: "", name: "Admin: transfer to…" }, { id: "john", name: "John" }, ...getAuctionBidders()].filter((target) => target.id !== ownerId).forEach((target) => { const option = document.createElement("option"); option.value = target.id; option.textContent = target.name; transfer.appendChild(option); });
     transfer.addEventListener("change", async () => {
@@ -6087,7 +6611,9 @@ function createAuctionRosterCard(item, ownerId, favoriteKeys, marketData) {
         try { await saveAuctionChanges({ auctionOwnership: (state.structure.settings.auctionOwnership || []).filter((entry) => entry !== item), auctionTrades: invalidateAuctionTradesForRefs(item.serverId, [item.ref]), auctionMarketProposals: invalidateAuctionMarketProposals(item.serverId, [item.ref]), auctionOwnershipEvents: [...(state.structure.settings.auctionOwnershipEvents || []), event] }); render(); }
         catch (error) { console.error(error); alert("Could not release this photo. Ownership was not changed."); }
     });
-    card.append(transfer, release); return card;
+    card.appendChild(transfer);
+    if (!flamingHeart) card.appendChild(release);
+    return card;
 }
 
 function renderAuctionPersonalitySliders(bidder) {
@@ -6251,6 +6777,65 @@ function getAuctionBiography(bidder) {
     return `${flourish} ${seduction} At auction, she uses a ${style} strategy and ${money}.${favorite}${relationships}`;
 }
 
+function renderFlamingHeartLedger(heart, marketData) {
+    const rewards = getFlamingHeartRewards(heart);
+    const ledger = document.createElement("section"), heading = document.createElement("h5");
+    ledger.className = "auctionHeartLedger";
+    heading.textContent = "Heart ledger";
+    ledger.appendChild(heading);
+    if (!rewards.length) {
+        const empty = document.createElement("p");
+        empty.textContent = "No reaction rewards yet.";
+        ledger.appendChild(empty);
+        return ledger;
+    }
+
+    // Rewards saved before the ledger paid $100 per player.
+    const cash = rewards.reduce((total, reward) => total + (reward.cashPerPlayer ?? 100), 0);
+    const people = [
+        { name: getAuctionOwnerName(heart.bidderId), refs: rewards.map(({ bidderRef }) => bidderRef).filter(Boolean) },
+        { name: "John", refs: rewards.map(({ johnRef }) => johnRef).filter(Boolean) }
+    ];
+    for (const { name, refs } of people) {
+        const player = document.createElement("div"), label = document.createElement("strong"), entries = document.createElement("dl");
+        player.className = "auctionHeartLedgerPlayer";
+        label.textContent = name;
+        const photoCents = refs.reduce((sum, ref) => sum + Math.round(auctionMarketValue({ ref }, marketData) * 100), 0);
+        for (const [term, value] of [
+            ["Cash earned", auctionMoney(cash)],
+            [`${refs.length} earned photo${refs.length === 1 ? "" : "s"}`, auctionMoney(photoCents / 100)],
+            ["Total value", auctionMoney(cash + photoCents / 100)]
+        ]) {
+            const key = document.createElement("dt"), amount = document.createElement("dd");
+            key.textContent = term;
+            amount.textContent = value;
+            entries.append(key, amount);
+        }
+        player.append(label, entries);
+        const gallery = refs.flatMap((ref) => {
+            const attachment = findAttachment(ref);
+            if (!attachment || !shouldShowAttachment(attachment)) return [];
+            return [{ ref, attachment, alt: attachment.note || attachment.name || "Reaction reward photo" }];
+        });
+        if (gallery.length) {
+            const view = document.createElement("button");
+            view.type = "button";
+            view.textContent = "View earned photos";
+            view.setAttribute("aria-label", `View earned photos for ${name}`);
+            view.addEventListener("click", () => openImageViewer(gallery[0].attachment, gallery[0].alt, gallery));
+            player.appendChild(view);
+        }
+        ledger.appendChild(player);
+    }
+    const pending = rewards.filter(({ claimedAt }) => !claimedAt).length;
+    const note = document.createElement("p");
+    note.textContent = pending
+        ? `Photo values use current market estimates. John has ${pending} pending photo pick${pending === 1 ? "" : "s"}.`
+        : "Photo values use current market estimates.";
+    ledger.appendChild(note);
+    return ledger;
+}
+
 function renderAuctionOwnerChannel() {
     const ownerId = state.activeView.id, items = getAuctionOwnership().filter((item) => item.ownerId === ownerId);
     const page = document.createElement("section"); page.className = "blindAuction auctionOwnerPage";
@@ -6279,6 +6864,29 @@ function renderAuctionOwnerChannel() {
         const portfolio = document.createElement("strong"); portfolio.className = "auctionProfileBalance"; portfolio.textContent = `Portfolio market value: $${portfolioValue.toLocaleString()}`;
         const valuation = document.createElement("small"); valuation.textContent = "Estimated from purchase prices, current This or That results, and source-post reactions.";
         identity.append(kicker, heading, balanceDisplay, portfolio, valuation); if (bidder?.avatarRef && findAttachment(bidder.avatarRef)) { const hint = document.createElement("small"); hint.textContent = "Tap portrait to expand"; identity.appendChild(hint); } hero.appendChild(identity); profile.appendChild(hero);
+        const hearts = getBlackHeartPodium(ownerId);
+        if (hearts.length) {
+            const podium = document.createElement("section"), label = document.createElement("h4"), photos = document.createElement("div");
+            podium.className = "auctionHeartPodium"; label.textContent = "Black Heart podium"; photos.className = "auctionHeartPodiumPhotos";
+            const favorites = new Set(getAuctionPersonalFavorites(bidder).map(auctionPhotoKey));
+            hearts.forEach((heart) => {
+                const card = auctionImageCard(heart.ref, `Black Heart · ${heart.resolvedAt ? "Resolved" : "Pending"}`);
+                if (favorites.has(auctionPhotoKey(heart.ref))) card.appendChild(punishmentFavoriteNoteEditor(bidder, heart.ref, "personal"));
+                photos.appendChild(card);
+            });
+            podium.append(label, photos); profile.appendChild(podium);
+        }
+        const flamingHearts = getAuctionFlamingHearts().filter((heart) => heart.bidderId === ownerId);
+        if (flamingHearts.length) {
+            const pedestal = document.createElement("section"), label = document.createElement("h4"), photos = document.createElement("div");
+            pedestal.className = "auctionHeartPodium auctionFlamingPedestal"; label.textContent = "Flaming Heart pedestal"; photos.className = "auctionHeartPodiumPhotos";
+            flamingHearts.forEach((heart) => {
+                const card = auctionImageCard(heart.ref, `Flaming Heart · ${heart.resolvedAt ? "Resolved" : "Pending"}`);
+                card.appendChild(renderFlamingHeartLedger(heart, marketData));
+                photos.appendChild(card);
+            });
+            pedestal.append(label, photos); profile.appendChild(pedestal);
+        }
         const profileActions = document.createElement("div"); profileActions.className = "auctionCharacterActions";
         if (bidder) { const shuffle = document.createElement("button"); shuffle.type = "button"; shuffle.textContent = "Shuffle profile photo"; shuffle.addEventListener("click", async () => { shuffle.disabled = true; await shuffleAuctionBidderPortrait(ownerId); shuffle.disabled = false; }); profileActions.appendChild(shuffle); }
         if (bidder) { const dinner = document.createElement("button"); dinner.type = "button"; dinner.className = "adventurePrimary"; dinner.textContent = `Dinner with ${bidder.name}`; dinner.addEventListener("click", () => { state.auctionDinner = { serverId: getActiveServer()?.id, ownerId, screen: "setup" }; openView("auctionDinner", ownerId); }); profileActions.appendChild(dinner); }
@@ -6312,7 +6920,7 @@ function renderAuctionOwnerChannel() {
                 const refs = getPunishmentFavoriteRefs(bidder); if (refs.length) { const grid = document.createElement("div"); grid.className = "auctionWishlistGrid"; refs.forEach((ref) => { const card = auctionImageCard(ref, "Favorite punishment photo"); if (getAuctionPersonalitySettings().dialogue) { const line = document.createElement("p"); line.className = "auctionDialogue"; line.textContent = `${bidder.name}: “${punishmentFavoriteDialogue(bidder, ref)}”`; card.appendChild(line); } card.appendChild(punishmentFavoriteNoteEditor(bidder, ref)); grid.appendChild(card); }); special.appendChild(grid); const challenge = document.createElement("button"); challenge.type = "button"; challenge.textContent = "Start favorite-photo challenge"; challenge.addEventListener("click", () => { state.punishmentChallenge = { serverId: getActiveServer()?.id, ownerId, screen: "setup" }; openView("punishmentChallenge", ownerId); }); special.appendChild(challenge); } else special.appendChild(emptyPanel("No favorites chosen yet. Choose some from #punishment below."));
                 const choose = document.createElement("button"); choose.type = "button"; choose.textContent = refs.length ? "Refresh punishment favorites" : "Choose punishment favorites"; choose.addEventListener("click", async () => { if (state.auctionPersonalityBusy) return; const server = getActiveServer(), ids = new Set(allChannels(server).filter((channel) => !channel.hidden && !getChannelCategory(channel.id)?.hidden && normalizeChannelName(channel.name) === "punishment").map((channel) => channel.id)); if (!ids.size) { alert("Add a visible #punishment channel in this workspace first."); return; } state.auctionPersonalityBusy = true; choose.disabled = true; try { const candidates = await samplePersonalityGamePhotos(server, 32, ids), current = getAuctionBidders().find((item) => item.id === ownerId); if (!current || getActiveServer()?.id !== server.id) return; if (!candidates.length) { alert("There are no visible images in #punishment yet."); return; } const updated = refreshPunishmentFavorites(current, candidates); await saveAuctionChanges({ auctionBidders: (state.structure.settings.auctionBidders || []).map((item) => item.id === ownerId ? updated : item) }); await ensureAuctionPhotoRefsLoaded(getPunishmentFavoriteRefs(updated)); if (state.activeView.type === "auctionOwner" && state.activeView.id === ownerId) renderMessages(); } catch (error) { console.error(error); alert("Could not choose favorites locally. Existing favorites were not changed."); } finally { state.auctionPersonalityBusy = false; choose.disabled = false; } }); special.appendChild(choose); profile.appendChild(special);
             }
-            const favoriteRefs = getAuctionPersonalFavorites(bidder), favorites = document.createElement("section"); favorites.className = "auctionWishlist"; const favoriteHeading = document.createElement("h4"); favoriteHeading.textContent = "Personal favorites"; const favoriteHelp = document.createElement("p"); favoriteHelp.textContent = "Up to five owned photos are chosen using her tastes and rankings. You can pin or remove favorites from her roster; favorites receive extra weight in dinners and trade decisions."; favorites.append(favoriteHeading, favoriteHelp); if (favoriteRefs.length) { const grid = document.createElement("div"); grid.className = "auctionWishlistGrid"; favoriteRefs.forEach((ref) => { const card = auctionImageCard(ref, "Personal favorite"); card.appendChild(punishmentFavoriteNoteEditor(bidder, ref, "personal")); grid.appendChild(card); }); favorites.appendChild(grid); } else { const empty = document.createElement("p"); empty.textContent = "No owned photos available as favorites yet."; favorites.appendChild(empty); } profile.appendChild(favorites);
+            const favoriteRefs = getAuctionPersonalFavorites(bidder).filter((ref) => !auctionBlackHeartForPhoto(ref)), favorites = document.createElement("section"); favorites.className = "auctionWishlist"; const favoriteHeading = document.createElement("h4"); favoriteHeading.textContent = "Personal favorites"; const favoriteHelp = document.createElement("p"); favoriteHelp.textContent = "You can pin or remove favorites from her roster. Favorites receive extra weight in dinners and trade decisions."; favorites.append(favoriteHeading, favoriteHelp); if (favoriteRefs.length) { const grid = document.createElement("div"); grid.className = "auctionWishlistGrid"; favoriteRefs.forEach((ref) => { const card = auctionImageCard(ref, "Personal favorite"); card.appendChild(punishmentFavoriteNoteEditor(bidder, ref, "personal")); grid.appendChild(card); }); favorites.appendChild(grid); } else { const empty = document.createElement("p"); empty.textContent = "No other favorites to display."; favorites.appendChild(empty); } profile.appendChild(favorites);
             const milestones = (state.structure.settings.auctionMilestones || []).filter((item) => item.serverId === getActiveServer()?.id && item.bidderId === bidder.id), awards = document.createElement("section"); awards.className = "auctionMilestones"; const awardTitle = document.createElement("h4"); awardTitle.textContent = "Milestones"; awards.appendChild(awardTitle);
             if (!milestones.length) { const empty = document.createElement("p"); empty.textContent = "New collection goals and contested wins will appear here as they happen."; awards.appendChild(empty); }
             else milestones.slice(-10).reverse().forEach((item) => { const badge = document.createElement("p"); badge.textContent = `✦ ${auctionMilestoneTitle(item)} · “${item.reaction}”`; awards.appendChild(badge); }); profile.appendChild(awards);
@@ -6413,7 +7021,7 @@ async function prepareAuctionPreview(desired, aiCount, serverId, consignmentMode
         await ensureServerMessagesLoaded();
         if (game.serverId !== getActiveServer()?.id || state.activeView.type !== "blindAuction") return;
         const all = getAuctionGalleryCandidates();
-        const owned = new Set(getAuctionOwnership().map((item) => auctionPhotoKey(item.ref)));
+        const owned = unavailableFlamingPhotoKeys();
         const candidates = all.filter((item) => !owned.has(auctionPhotoKey(item.ref)));
         const manualFormat = consignmentMode ? null : formatOptions?.type;
         const useWeights = !consignmentMode && manualFormat !== "theme";
@@ -6462,7 +7070,7 @@ async function acceptAuctionPreview(serverId) {
         await ensureServerMessagesLoaded();
         if (game.serverId !== getActiveServer()?.id || state.activeView.type !== "blindAuction") return;
         const all = getAuctionGalleryCandidates();
-        const owned = new Set(getAuctionOwnership().map((item) => auctionPhotoKey(item.ref)));
+        const owned = unavailableFlamingPhotoKeys();
         const candidates = all.filter((item) => !owned.has(auctionPhotoKey(item.ref)));
         const drawCandidates = plan.auctionFormat.type === "theme" ? candidates.filter((item) => item.ref.channelId === plan.auctionFormat.channelId) : candidates;
         const ordinary = getGameOrdinaryCandidates(drawCandidates, plan.punishmentWeighted, plan.censoredWeighted).map((item) => item.ref);
@@ -6489,7 +7097,11 @@ async function acceptAuctionPreview(serverId) {
         const biddingMode = ["dutch", "sealed"].includes(plan.auctionFormat.type) ? plan.auctionFormat.type : "open";
         const newGame = { serverId, count: plan.desired, budget: starting.john, startBalances: starting, aiCount: plan.aiCount, bidders: activeBidders, balances: Object.fromEntries(prepared.map((item) => [item.id, starting[item.id]])), auctionId: newLocalGameRecordId(), sequence: lotGroups ? lotGroups.map((refs) => refs[0]) : selection.refs, lotGroups, consignmentLots, consignmentFeePercent: plan.feePercent || 0, biddingMode, bidRulesVersion: 3, autoPacingPaused: false, results: [], index: 0, secondChanceStart: null, remaining: starting.john, punishmentWeighted: plan.punishmentWeighted, censoredWeighted: plan.censoredWeighted, auctionFormat: structuredClone(plan.auctionFormat), moods, dialogue, dialogueCount: dialogue ? 1 : 0, lastDialogueRound: dialogue ? 0 : -10, visibleLimit: 10, pendingAuction: null, screen: "play" };
         newGame.openLot = biddingMode === "sealed" ? null : createOpenAuctionLot(newGame);
-        await saveAuctionChanges({ auctionBalances: { ...(state.structure.settings.auctionBalances || {}), [serverId]: balances }, auctionBidders: updatedBidders, auctionSessions: { ...(state.structure.settings.auctionSessions || {}), [serverId]: snapshotAuctionSession(newGame) } });
+        await saveAuctionChanges(() => {
+            const settings = state.structure.settings;
+            if (selection.refs.some((ref) => flamingHeartForPhoto(ref))) throw new Error("A selected photo has just received a Flaming Heart. Start the auction again to draw a new lot.");
+            return { auctionBalances: { ...(settings.auctionBalances || {}), [serverId]: balances }, auctionBidders: updatedBidders, auctionSessions: { ...(settings.auctionSessions || {}), [serverId]: snapshotAuctionSession(newGame) } };
+        });
         if (game.serverId === serverId) Object.assign(game, newGame, { formatDraft: null });
         renderChannels();
     } catch (error) { console.error(error); alert(error.message || "Could not start the auction or save its bidders locally."); }
@@ -6674,10 +7286,11 @@ function renderBlindAuction() {
             pacing.addEventListener("change", async () => { const value = Number(pacing.value); cancelAuctionAutoTurn(); game.autoPacingSettingBusy = true; pacing.disabled = true; try { await saveAuctionChanges({ auctionPacingDelay: value }); game.autoPacingPaused = state.activeView.type !== "blindAuction" || document.visibilityState !== "visible"; } catch (error) { game.autoPacingPaused = true; console.error("Could not save auction pacing:", error); alert(auctionSaveErrorMessage(error)); } finally { game.autoPacingSettingBusy = false; if (state.activeView.type === "blindAuction" && state.blindAuction === game) renderAuctionTurnInPlace(); } });
             pacingLabel.appendChild(pacing); intro.appendChild(pacingLabel);
         }
+        const mystery = auctionRoundType(game) === "mystery";
         const figure = multi ? renderAuctionLotPhotos(refs, refs.map((_, index) => `Photo ${index + 1}`)) : document.createElement("figure");
         figure.classList.add("blindAuctionPhoto"); if (multi) figure.classList.add("auctionMultiLot");
         if (!multi) {
-            if (attachment) { const image = document.createElement("img"); setRenderedImageSource(image, attachment); image.alt = "Current auction photo"; if (auctionRoundType(game) === "mystery") { image.classList.add("auctionMysteryImage"); image.style.setProperty("--auction-blur", `${auctionBlurStrength(game.auctionFormat)}px`); image.alt = "Blurred mystery auction photo"; } else image.addEventListener("click", () => openImageViewer(attachment, image.alt)); figure.appendChild(image); } else figure.appendChild(emptyPanel("This photo is unavailable. Pass to continue."));
+            if (attachment) { const image = document.createElement("img"); setRenderedImageSource(image, attachment, { ref }); image.alt = "Current auction photo"; if (mystery) { image.classList.add("auctionMysteryImage"); image.style.setProperty("--auction-blur", `${auctionBlurStrength(game.auctionFormat)}px`); image.alt = "Blurred mystery auction photo"; } else image.addEventListener("click", () => openImageViewer(attachment, image.alt)); figure.appendChild(image); } else figure.appendChild(emptyPanel("This photo is unavailable. Pass to continue."));
         }
         const controls = document.createElement("div"); controls.className = "blindAuctionControls";
         const minimum = game.auctionFormat?.type === "reserve" ? Math.max(1, Number(game.auctionFormat.minimum) || 5) : 1;
@@ -6747,6 +7360,11 @@ function renderBlindAuction() {
     } else {
         const johnSpent = game.results.reduce((total, lot) => total + (lot.ownerId === "john" ? lot.price : 0), 0);
         intro.innerHTML = `<h3>Auction results</h3><p>${game.results.length} rounds · John spent $${johnSpent}. Completed sales, balances, and auction stats are saved locally.</p>`;
+        const flaming = getAuctionFlamingHearts().filter((heart) => heart.auctionId === game.auctionId);
+        if (flaming.length) {
+            const link = document.createElement("button"); link.type = "button"; link.textContent = `Open #flaming-heart · ${flaming.length} new`;
+            link.addEventListener("click", () => openView("auctionFlamingHeart", "flaming-heart")); intro.appendChild(link);
+        }
         const hearts = getAuctionBlackHearts().filter((heart) => heart.auctionId === game.auctionId);
         if (hearts.length) {
             const link = document.createElement("button"); link.type = "button"; link.textContent = `Open #black-heart · ${hearts.length} new`;
@@ -10252,27 +10870,24 @@ async function beginImageDraft() {
     renderMessages();
 }
 
-function renderImageDraftCandidate(item, rank = null, blind = false) {
+function renderImageDraftCandidate(item, rank, reveal) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = `imageDraftCandidate${rank ? " isRanked" : ""}`;
     const attachment = findAttachment(item.ref);
     if (attachment) {
         const image = document.createElement("img");
-        setRenderedImageSource(image, attachment);
-        image.alt = blind ? "Draft image" : item.label;
+        setRenderedImageSource(image, attachment, { ref: item.ref, reveal });
+        image.alt = item.label;
         button.appendChild(image);
     }
     const detail = document.createElement("span");
     detail.className = "imageDraftCandidateDetail";
     const title = document.createElement("strong");
-    title.textContent = blind ? "Current image" : item.label;
-    detail.appendChild(title);
-    if (!blind) {
-        const channel = document.createElement("small");
-        channel.textContent = item.isWeighted ? `# ${item.weightedSource} · excluded from draft statistics` : `# ${item.channelName}`;
-        detail.appendChild(channel);
-    }
+    title.textContent = item.label;
+    const channel = document.createElement("small");
+    channel.textContent = item.isWeighted ? `# ${item.weightedSource} · excluded from draft statistics` : `# ${item.channelName}`;
+    detail.append(title, channel);
     button.appendChild(detail);
     if (rank) {
         const badge = document.createElement("span");
@@ -10315,7 +10930,7 @@ function renderImageDraftVisible() {
     const rankedByKey = new Map(draft.ranked.map((item, index) => [photoRefKey(item.ref), index + 1]));
     draft.candidates.forEach((item) => {
         const rank = rankedByKey.get(photoRefKey(item.ref));
-        const card = renderImageDraftCandidate(item, rank);
+        const card = renderImageDraftCandidate(item, rank, rank ? null : draft.candidates);
         if (!rank) card.addEventListener("click", () => {
             draft.ranked.push(item);
             renderMessages();
@@ -10349,7 +10964,7 @@ function renderImageDraftBlind() {
     intro.className = "focusSessionIntro";
     intro.innerHTML = `<h3>Blind draft</h3><p>Image ${draft.blindIndex + 1} of ${draft.candidates.length}. Pick its draft spot without seeing the other images.</p>`;
     const attachment = findAttachment(current.ref);
-    const media = attachment ? renderAdventurePlayerMedia(current.ref, "Assign this image a draft spot") : emptyPanel("This source image is no longer available.");
+    const media = attachment ? renderAdventurePlayerMedia(current.ref, "Assign this image a draft spot", draft.candidates) : emptyPanel("This source image is no longer available.");
     media.classList.add("imageDraftBlindMedia");
     const slots = document.createElement("section");
     slots.className = "imageDraftSlots";
@@ -12738,6 +13353,7 @@ async function importLocalBackup(file) {
         if (backup.format !== "knowledge-discord-backup" || !backup.structure || !Array.isArray(backup.messages)) throw new Error("Invalid backup format");
         if (!confirm("Import this backup? It will replace the current local notes, photos, organization, and adventures on this device.")) return;
         const structure = normalizeStructure(backup.structure);
+        migrateFlamingHeartOwnership(structure.settings);
         await replaceAllChannelMessages(backup.messages);
         await saveStructure(structure);
         state.structure = structure;
@@ -15630,7 +16246,7 @@ async function revealAdventureRandomImage(adventureId, sceneId) {
     render();
 }
 
-function renderAdventurePlayerMedia(ref, caption = "") {
+function renderAdventurePlayerMedia(ref, caption = "", reveal = null) {
     const attachment = findAttachment(ref);
     const wrap = document.createElement("figure");
     wrap.className = "adventurePlayerMediaItem";
@@ -15639,7 +16255,7 @@ function renderAdventurePlayerMedia(ref, caption = "") {
         return wrap;
     }
     const image = document.createElement("img");
-    setRenderedImageSource(image, attachment);
+    setRenderedImageSource(image, attachment, { ref, reveal });
     image.alt = caption || attachment.note || attachment.name || "Adventure media";
     image.addEventListener("click", () => openImageViewer(attachment, image.alt));
     wrap.appendChild(image);
@@ -16350,14 +16966,34 @@ function renderMessage(message, sourceChannelId = state.activeChannelId) {
 
 function renderMessageReactions(article, message) {
     article.querySelector(":scope > .reactions")?.remove();
-    if (!message.reactions?.length) return;
+    const reactions = createReactionChips(message.reactions || [], article.dataset.sourceChannelId);
+    if (reactions) article.appendChild(reactions);
+}
+
+function createReactionChips(emojis, channelId) {
     const reactions = document.createElement("div"); reactions.className = "reactions";
-    message.reactions.forEach((emoji) => {
+    for (const emoji of emojis) {
         const chip = document.createElement("button"); chip.className = "reactionChip"; chip.type = "button";
         chip.textContent = emoji; chip.title = `Open ${emoji} reactions`;
-        chip.addEventListener("click", () => openView("emoji", emoji)); reactions.appendChild(chip);
-    });
-    article.appendChild(reactions);
+        chip.addEventListener("pointerdown", (event) => event.stopPropagation());
+        chip.addEventListener("click", (event) => {
+            event.stopPropagation();
+            state.activeServerId = getChannelServer(channelId)?.id || state.activeServerId;
+            void openView("emoji", emoji);
+        });
+        reactions.appendChild(chip);
+    }
+    return reactions.childElementCount ? reactions : null;
+}
+
+function renderPhotoReactions(element, ref, message, includePost = false) {
+    element.dataset.reactionMessageId = ref.messageId;
+    element.dataset.reactionAttachmentId = ref.attachmentId;
+    element.dataset.reactionChannelId = ref.channelId;
+    element.dataset.reactionIncludesPost = String(includePost);
+    element.querySelector(":scope > .photoReactions")?.remove();
+    const reactions = createReactionChips(getPhotoReactionEmojis(ref, message, includePost), ref.channelId);
+    if (reactions) { reactions.classList.add("photoReactions"); element.appendChild(reactions); }
 }
 
 function renderLinkedPhotoReferences(message) {
@@ -16437,7 +17073,15 @@ function renderAttachments(attachments, message, channelId) {
                 event.stopPropagation();
                 openPhotoActionSheet({ message, attachment, channelId, viewerItems, alt: image.alt });
             });
-            figure.append(image, caption, noteButton, collectionButton, moreButton);
+            figure.append(image, caption);
+            renderPhotoReactions(figure, ref, message);
+            figure.append(noteButton, collectionButton, moreButton);
+            if (flamingHeartForPhoto(ref)) {
+                const react = document.createElement("button"); react.type = "button"; react.className = "imageNoteButton"; react.textContent = "React to photo";
+                react.addEventListener("pointerdown", (event) => event.stopPropagation());
+                react.addEventListener("click", (event) => { event.stopPropagation(); void addReaction(message.id, channelId, attachment.id); });
+                figure.appendChild(react);
+            }
             addAuctionOwnerBadge(figure, ref);
             bindPhotoQuickActions(figure, { message, attachment, channelId, viewerItems, alt: image.alt });
             figure.addEventListener("click", (event) => {
@@ -16736,7 +17380,12 @@ function getFavoriteEntries() {
 
 function getEmojiEntries(emoji) {
     return getServerEntries()
-        .filter((entry) => entry.message.reactions?.includes(emoji))
+        .flatMap((entry) => {
+            const { channelId, message } = entry;
+            if (message.reactions?.includes(emoji)) return [entry];
+            const attachments = (message.attachments || []).filter((attachment) => getPhotoReactionEmojis({ channelId, messageId: message.id, attachmentId: attachment.id }, message, false).has(emoji));
+            return attachments.length ? [{ ...entry, message: { ...message, attachments } }] : [];
+        })
         .sort((a, b) => new Date(a.message.createdAt) - new Date(b.message.createdAt));
 }
 
@@ -16759,7 +17408,13 @@ function getServerEntries(server = getActiveServer()) {
 }
 
 function getReactionEmojis() {
-    return [...new Set(getServerEntries().flatMap((entry) => entry.message.reactions || []))];
+    const settings = state.structure.settings, serverId = getActiveServer()?.id;
+    const emojis = new Set(getServerEntries().flatMap(({ message }) => message.reactions || []));
+    const isLocal = (ref) => getChannelServer(state.relocatedMessages.get(ref.messageId)?.channelId || ref.channelId)?.id === serverId;
+    if ((settings.auctionBlackHearts || []).some((heart) => isLocal(heart.ref))) emojis.add(AUCTION_BLACK_HEART);
+    if ((settings.auctionFlamingHearts || []).some((heart) => isLocal(heart.ref))) emojis.add(AUCTION_FLAMING_HEART);
+    Object.values(settings.auctionFlamingReactions || {}).forEach(({ ref, emojis: added }) => { if (isLocal(ref)) added.forEach((emoji) => emojis.add(emoji)); });
+    return [...emojis];
 }
 
 function getServerCollections(server = getActiveServer()) {
@@ -17135,13 +17790,44 @@ async function togglePin(messageId, channelId = state.activeChannelId) {
     await saveChannelMessage(channelId, messages.find((message) => message.id === messageId));
 }
 
-async function addReaction(messageId, channelId = state.activeChannelId) {
+let flamingReactionQueue = Promise.resolve();
+function queueFlamingPhotoReaction(heart, ref, emoji, addAgain = false) {
+    const save = flamingReactionQueue.catch(() => {}).then(() => recordFlamingPhotoReaction(heart, ref, emoji, addAgain));
+    flamingReactionQueue = save;
+    return save;
+}
+function refreshRenderedPhotoReactions(messageId, channelId, message) {
+    els.messages.querySelectorAll("[data-reaction-message-id]").forEach((element) => {
+        if (element.dataset.reactionMessageId !== messageId) return;
+        const ref = { channelId: element.dataset.reactionChannelId || channelId, messageId, attachmentId: element.dataset.reactionAttachmentId };
+        if (state.activeView.type === "emoji" && !getPhotoReactionEmojis(ref, message).has(state.activeView.id)) element.remove();
+        else renderPhotoReactions(element, ref, message, element.dataset.reactionIncludesPost === "true");
+    });
+    if (state.activeView.type === "emoji" && !getEmojiEntries(state.activeView.id).some((entry) => entry.message.id === messageId)) {
+        els.messages.querySelectorAll(".message[data-message-id]").forEach((article) => { if (article.dataset.messageId === messageId && article.dataset.sourceChannelId === channelId) article.remove(); });
+    }
+}
+async function addReaction(messageId, channelId = state.activeChannelId, attachmentId = null) {
     const rawEmoji = prompt("Emoji reaction?");
     const emoji = normalizeEmoji(rawEmoji);
     if (!emoji) return;
 
-    const messages = state.messagesByChannel.get(channelId) || [], original = messages.find((message) => message.id === messageId);
+    const messages = state.messagesByChannel.get(channelId) || [], original = messages.find((message) => message.id === messageId) || state.relocatedMessages.get(messageId)?.message;
     if (!original) return;
+    const photos = (original.attachments || []).filter((item) => item.type?.startsWith("image/"));
+    const ref = { channelId, messageId, attachmentId: attachmentId || (photos.length === 1 ? photos[0].id : null) };
+    const heart = flamingHeartForPhoto(ref);
+    if (heart) {
+        if (!isFlamingHeartEmoji(emoji)) { alert("Enter an emoji to react to this photo."); return; }
+        try {
+            const reward = await queueFlamingPhotoReaction(heart, ref, emoji);
+            refreshRenderedPhotoReactions(messageId, channelId, original); renderChannels();
+            if (reward && state.activeView.type === "auctionFlamingHeart") renderMessages();
+            if (reward && !reward.claimedAt) await openFlamingReward(reward);
+            else if (reward) alert("You and the personality each received $100. The workspace did not have enough unclaimed photos for both picks.");
+        } catch (error) { console.error("Could not save Flaming Heart reaction:", error); alert(error.message || "Could not save the reaction reward."); }
+        return;
+    }
     const reactions = original.reactions || [], removing = reactions.includes(emoji);
     const updated = {
         ...original,
@@ -17162,10 +17848,8 @@ async function addReaction(messageId, channelId = state.activeChannelId) {
     try {
         await saveChannelMessage(channelId, updated);
         renderChannels();
-        const current = (state.messagesByChannel.get(channelId) || []).find((message) => message.id === messageId);
-        if (state.activeView.type === "emoji" && !current?.reactions.includes(state.activeView.id)) {
-            els.messages.querySelectorAll(".message[data-message-id]").forEach((article) => { if (article.dataset.messageId === messageId && article.dataset.sourceChannelId === channelId) article.remove(); });
-        }
+        const current = (state.messagesByChannel.get(channelId) || []).find((message) => message.id === messageId) || updated;
+        refreshRenderedPhotoReactions(messageId, channelId, current);
     } catch (error) {
         if ((state.messagesByChannel.get(channelId) || []).includes(updated)) { replace(updated, original); refreshChips(original); }
         console.error("Could not save reaction:", error);
@@ -17875,9 +18559,10 @@ function releaseRenderedObjectUrls() {
     state.renderObjectUrls.clear();
 }
 
-function setRenderedImageSource(image, attachment) {
+function setRenderedImageSource(image, attachment, heartPhoto) {
     const objectUrl = attachment.blob ? URL.createObjectURL(attachment.blob) : "";
     image.src = objectUrl || attachment.dataUrl || "";
+    watchWorkspaceHeartPhoto(image, attachment, heartPhoto);
     if (!objectUrl) return;
 
     state.renderObjectUrls.add(objectUrl);
@@ -18442,6 +19127,7 @@ function openImageViewer(attachment, altText = "Local photo", items = null, init
     const dismiss = () => {
         if (objectUrl) URL.revokeObjectURL(objectUrl);
         viewer.remove();
+        scheduleVisibleHeartZone();
     };
     const draw = () => { image.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`; };
     const show = () => {
@@ -18449,6 +19135,7 @@ function openImageViewer(attachment, altText = "Local photo", items = null, init
         const item = gallery[index];
         objectUrl = item.attachment.blob ? URL.createObjectURL(item.attachment.blob) : "";
         image.src = objectUrl || item.attachment.dataUrl || "";
+        watchWorkspaceHeartPhoto(image, item.attachment, { ref: item.ref });
         image.alt = item.alt || item.attachment.name || "Local photo";
         zoom = 1; panX = 0; panY = 0; draw();
         info.textContent = [`# ${item.channelName || "local"}`, item.date ? formatDate(item.date) : "", item.tags?.length ? item.tags.map((tag) => `#${tag}`).join(" ") : ""].filter(Boolean).join(" · ");
