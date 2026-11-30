@@ -6365,12 +6365,18 @@ body .thisOrThatMatchup.isHorizontal .thisOrThatCard > img { width: 100%; height
 .auctionStage .blindAuctionSetup fieldset label { padding: 6px 0; }
 .auctionStage .blindAuctionSetup select { width: 100%; min-width: 0; min-height: 44px; }
 .auctionStage .blindAuctionSetup > p { margin: 0; line-height: 1.5; }
+.auctionStage .blindAuctionSetup label[hidden], .auctionStage .gameWeightedOptions[hidden] { display: none; }
 .gameWeightedOptions { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-bg); }
 .gameWeightedOptions label { display: flex; align-items: center; gap: 9px; line-height: 1.4; }
 .gameWeightedOptions input { width: 20px; height: 20px; flex: 0 0 auto; accent-color: var(--accent); }
 .gameWeightedOptions small, .gameWeightedHelp { margin: 0; color: var(--muted); line-height: 1.4; }
 .blindAuctionPhoto { display: grid; place-items: center; min-height: 200px; margin: 0; overflow: hidden; border-radius: 12px; background: #101114; }
 .blindAuctionPhoto img { display: block; width: 100%; max-height: min(53dvh, 600px); object-fit: contain; cursor: zoom-in; }
+.auctionLotPhotos { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); align-items: start; gap: .6rem; }
+.auctionLotPhotos .blindAuctionResult { min-width: 0; margin: 0; }
+.auctionLotPhotos .blindAuctionResult img { width: 100%; max-height: min(32dvh, 320px); object-fit: contain; }
+.auctionStage .blindAuctionPhoto.auctionMultiLot { align-content: start; justify-items: stretch; padding: .6rem; }
+.auctionDutchPrice { font-weight: 700; font-size: 1.35rem; font-variant-numeric: tabular-nums; }
 .blindAuctionControls { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-bg); }
 .auctionBidTimeline { display: grid; gap: 3px; padding: 8px 10px; border-left: 2px solid var(--accent); border-radius: 6px; background: #281822; }
 .auctionBidTimeline p { margin: 0; font-size: 14px; line-height: 1.4; }
@@ -6452,6 +6458,14 @@ body.localAudioActive #app { height: calc(100vh - 90px); height: calc(100dvh - 9
 .auctionPreview p { margin: 0; color: #ead8d0; }
 .auctionPreviewTitle { font-family: Georgia, serif; font-size: 21px; color: #f4d5a0; }
 .auctionPreviewActions { display: grid; gap: 8px; }
+.auctionScouting, .auctionSecondChance { min-width: 0; padding: .75rem; border: 1px solid var(--border, #966c65); border-radius: .65rem; }
+.auctionScouting summary { cursor: pointer; font-weight: 700; }
+.auctionScouting dl { display: grid; grid-template-columns: minmax(5rem, auto) 1fr; gap: .65rem .9rem; margin: .75rem 0 0; }
+.auctionScouting dt { font-weight: 700; overflow-wrap: anywhere; }
+.auctionScouting dd { margin: 0; }
+.auctionSecondChance { display: grid; gap: .6rem; }
+.auctionSecondChance h4, .auctionSecondChance p { margin: 0; }
+@media (max-width: 480px) { .auctionScouting dl { grid-template-columns: 1fr; gap: .3rem; } .auctionScouting dd + dt { margin-top: .4rem; } }
 .auctionEyebrow { color: #e6bf82; font-size: 11px; font-weight: 700; letter-spacing: .13em; }
 @media (max-width: 480px) { .auctionStage { padding: 52px 14px 14px; border-radius: 12px; } .auctionStageMarquee { padding: 8px; } }
 @media (max-width: 700px) and (min-height: 500px) {
@@ -6544,7 +6558,7 @@ body.localAudioActive #app { height: calc(100vh - 90px); height: calc(100dvh - 9
 .auctionPersonalityOptions label { display: flex; align-items: center; gap: 8px; }
 .auctionDialogue { margin: 6px 0; padding: 8px 10px; border-left: 3px solid var(--accent); border-radius: 4px; background: var(--panel-bg); font-size: 14px; }
 .auctionFormatNotice { font-weight: 700; }
-.auctionMysteryImage { filter: blur(14px); transform: scale(1.05); cursor: default !important; }
+.auctionMysteryImage { filter: blur(var(--auction-blur, 14px)); transform: scale(1.05); cursor: default !important; }
 .auctionOwnedPhoto { outline: 3px solid var(--auction-owner-color); outline-offset: -3px; }
 .auctionOwnerBadge { display: inline-block; width: fit-content; max-width: 100%; padding: 3px 8px; border-radius: 6px; background: var(--auction-owner-color); color: #101114; font-size: 12px; font-weight: 700; overflow-wrap: anywhere; }
 .auctionSlideshowPhoto img { height: min(65dvh, 720px); }
@@ -7632,6 +7646,16 @@ body.interface-streamlined .streamlinedSceneActions {
 .auctionScrapbookCard { display: grid; gap: .5rem; }
 .auctionScrapbookCard textarea { width: 100%; resize: vertical; }
 .auctionScrapbookCard img { width: 100%; max-height: 20rem; object-fit: contain; }
+.auctionScrapbookTrade { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: .75rem; }
+.auctionScrapbookTrade section { display: grid; gap: .5rem; }
+.auctionScrapbookTrade h4 { margin: 0; }
+@media (max-width: 480px) { .auctionScrapbookTrade { grid-template-columns: 1fr; } }
+.auctionEconomyPage > section { display: grid; gap: .7rem; min-width: 0; }
+.auctionTableWrap { overflow-x: auto; max-width: 100%; margin-block: .35rem; }
+.auctionTableWrap table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.auctionTableWrap th, .auctionTableWrap td { padding: .5rem .65rem; border-bottom: 1px solid var(--border); text-align: left; }
+.auctionTableWrap th { white-space: nowrap; }
+.auctionSeasonCard > details { margin: .5rem 0; padding: .5rem; border: 1px solid var(--border); border-radius: .5rem; }
 .auctionDinnerSelection { display: grid; gap: .7rem; }
 .auctionDinnerChoiceGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
 .auctionDinnerChoiceGrid button { min-width: 0; display: grid; gap: .4rem; }
