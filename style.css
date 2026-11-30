@@ -6561,9 +6561,42 @@ body.localAudioActive #app { height: calc(100vh - 90px); height: calc(100dvh - 9
 .auctionMysteryImage { filter: blur(var(--auction-blur, 14px)); transform: scale(1.05); cursor: default !important; }
 .auctionOwnedPhoto { outline: 3px solid var(--auction-owner-color); outline-offset: -3px; }
 .auctionOwnerBadge { display: inline-block; width: fit-content; max-width: 100%; padding: 3px 8px; border-radius: 6px; background: var(--auction-owner-color); color: #101114; font-size: 12px; font-weight: 700; overflow-wrap: anywhere; }
-.auctionBlackHeartReaction { display: inline-grid; place-items: center; width: 1.85rem; height: 1.65rem; border: 1px solid #ad849e; border-radius: 1rem; background: #ecdae7; font-size: 1rem; }
-.photoTile > .auctionBlackHeartReaction { position: absolute; bottom: .45rem; right: .45rem; z-index: 2; }
-.imageAttachment > .auctionBlackHeartReaction { position: absolute; top: .45rem; right: .45rem; z-index: 2; }
+.auctionBlackHeartPhoto, .auctionBlackHeartPhoto.auctionOwnedPhoto { outline: 3px double #c5a0f3; outline-offset: -3px; box-shadow: inset 0 0 0 5px #20132d, 0 0 14px #9a72c36b; }
+img.auctionFlamingHeartPhoto { outline: 4px solid #ff742d; outline-offset: -4px; box-shadow: 0 0 0 2px #ffd677, 0 0 20px #ff471999; animation: flamingHeartGlow 1.8s ease-in-out infinite alternate; }
+@keyframes flamingHeartGlow { to { outline-color: #ffbd58; box-shadow: 0 0 0 2px #f76b39, 0 0 24px #ff4719cf; } }
+@media (prefers-reduced-motion: reduce) { img.auctionFlamingHeartPhoto { animation: none; } }
+.photoReactions { position: static; min-height: 0; margin-top: .25rem; }
+.auctionHeartPodium { display: grid; gap: .7rem; padding: 1rem; border: 1px solid #a889c7; border-radius: .75rem; background: radial-gradient(ellipse at top, #432c57, #251c32 70%); }
+.auctionHeartPodium h4 { margin: 0; }
+.auctionHeartPodiumPhotos { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: .75rem; }
+.auctionHeartPodiumPhotos > article { border-bottom: .6rem solid #966bc6; }
+.auctionFlamingPedestal { border-color: #e57a4f; background: radial-gradient(ellipse at top, #774028, #37231f 75%); }
+.auctionFlamingPedestal .auctionHeartPodiumPhotos > article { border-bottom-color: #e78e4e; }
+.auctionHeartLedger { display: grid; gap: .6rem; align-content: start; padding-top: .65rem; border-top: 1px solid var(--border); }
+.auctionHeartLedger h5, .auctionHeartLedger p, .auctionHeartLedger dl, .auctionHeartLedger dd { margin: 0; }
+.auctionHeartLedger h5 { font-size: .9rem; }
+.auctionHeartLedger p { font-size: .8rem; color: var(--muted); }
+.auctionHeartLedgerPlayer { padding: .5rem; border: 1px solid var(--border); border-radius: .45rem; }
+.auctionHeartLedgerPlayer dl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .2rem .45rem; margin-block: .25rem; font-size: .85rem; }
+.auctionHeartLedgerPlayer dd { text-align: right; font-variant-numeric: tabular-nums; }
+.auctionHeartLedgerPlayer dt:last-of-type, .auctionHeartLedgerPlayer dd:last-child { font-weight: 700; }
+.flamingRewardDialog, .flamingHeartZone { color: #fff1e7; background: #331a19; border: 1px solid #ee8857; text-align: center; }
+.flamingRewardDialog { width: min(94vw, 58rem); max-height: 90dvh; padding: 1rem; border-radius: .8rem; }
+.flamingRewardGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); gap: .55rem; margin-block: .65rem; }
+.flamingRewardGrid img { width: 100%; max-height: 30dvh; object-fit: contain; border-radius: .45rem; }
+.flamingRewardDialog::backdrop, .flamingHeartZone::backdrop { background: #160808e8; }
+.flamingHeartZone { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: clamp(.6rem, 2vw, 1.5rem); background: radial-gradient(ellipse at bottom, #8b301e 0%, #401c28 50%, #200e19 100%); }
+.flamingHeartZone[open] { display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: .75rem; }
+.flamingHeartZone header { width: min(100%, 50rem); padding: .8rem; background: #16081175; border: 1px solid #f69a6a; border-radius: 1rem; }
+.flamingHeartZone header span { display: block; letter-spacing: .3rem; }
+.flamingHeartZone h2 { margin: .2rem 0; font-size: clamp(1.6rem, 5vw, 2.8rem); }
+.flamingHeartZone > img { min-height: 0; width: min(100%, 58rem); height: min(50dvh, 520px); object-fit: contain; background: #190d14; border: 1px solid #f3986c; border-radius: .9rem; }
+.flamingHeartZone form, .flamingHeartQuick { display: flex; justify-content: center; align-items: end; flex-wrap: wrap; gap: .5rem; }
+.flamingHeartZone label { display: grid; gap: .3rem; }
+.flamingHeartZone button, .flamingHeartZone input { min-height: 44px; padding: .45rem .7rem; }
+.flamingHeartAudio { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .5rem; }
+.flamingHeartAudio [hidden] { display: none; }
+.flamingHeartZone [role="status"] { margin: 0; }
 .blackHeartPage .blackHeartEntry { display: grid; gap: .5rem; }
 .blackHeartEntry p { margin: 0; }
 .auctionBlackHeartDialog { width: min(94vw, 48rem); max-height: 92dvh; color: #fbf0f7; background: #2c2430; border: 1px solid #ad849e; border-radius: 1rem; padding: 1rem; text-align: center; }
