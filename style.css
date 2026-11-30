@@ -6561,6 +6561,19 @@ body.localAudioActive #app { height: calc(100vh - 90px); height: calc(100dvh - 9
 .auctionMysteryImage { filter: blur(var(--auction-blur, 14px)); transform: scale(1.05); cursor: default !important; }
 .auctionOwnedPhoto { outline: 3px solid var(--auction-owner-color); outline-offset: -3px; }
 .auctionOwnerBadge { display: inline-block; width: fit-content; max-width: 100%; padding: 3px 8px; border-radius: 6px; background: var(--auction-owner-color); color: #101114; font-size: 12px; font-weight: 700; overflow-wrap: anywhere; }
+.auctionBlackHeartReaction { display: inline-grid; place-items: center; width: 1.85rem; height: 1.65rem; border: 1px solid #ad849e; border-radius: 1rem; background: #ecdae7; font-size: 1rem; }
+.photoTile > .auctionBlackHeartReaction { position: absolute; bottom: .45rem; right: .45rem; z-index: 2; }
+.imageAttachment > .auctionBlackHeartReaction { position: absolute; top: .45rem; right: .45rem; z-index: 2; }
+.blackHeartPage .blackHeartEntry { display: grid; gap: .5rem; }
+.blackHeartEntry p { margin: 0; }
+.auctionBlackHeartDialog { width: min(94vw, 48rem); max-height: 92dvh; color: #fbf0f7; background: #2c2430; border: 1px solid #ad849e; border-radius: 1rem; padding: 1rem; text-align: center; }
+.auctionBlackHeartDialog::backdrop { background: rgb(5 3 8 / 86%); }
+.auctionBlackHeartDialog img { width: 100%; max-height: 65dvh; object-fit: contain; }
+.auctionBlackHeartDialog button { min-height: 44px; padding: .45rem .9rem; }
+.auctionValueGraph { display: block; width: 100%; max-width: 900px; height: auto; background: #2c2430; border: 1px solid #745c70; border-radius: .6rem; }
+.auctionGraphLegend { display: flex; flex-wrap: wrap; gap: .4rem 1rem; padding: 0; margin: .25rem 0; list-style: none; }
+.auctionGraphLegend li { display: flex; align-items: center; gap: .35rem; }
+.auctionGraphLegend span { width: .72rem; height: .72rem; border: 1px solid #745c70; border-radius: 50%; }
 .auctionSlideshowPhoto img { height: min(65dvh, 720px); }
 .auctionTradeInbox, .auctionTradeOffer, .auctionTradeCompose, .auctionTradePicker { display: grid; gap: 10px; min-width: 0; }
 .auctionTradeOffer, .auctionTradeCompose, .auctionTradePicker { padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-bg); }
