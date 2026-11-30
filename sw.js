@@ -1,10 +1,10 @@
-const CACHE_NAME = "knowledge-discord-v176";
+const CACHE_NAME = "knowledge-discord-v179";
 const APP_SHELL = [
     "./",
     "./index.html",
-    "./style.css?v=176",
-    "./db.js?v=176",
-    "./app.js?v=176"
+    "./style.css?v=179",
+    "./db.js?v=179",
+    "./app.js?v=179"
 ];
 
 self.addEventListener("install", (event) => {
@@ -17,7 +17,7 @@ self.addEventListener("install", (event) => {
                 if (!response.ok) throw new Error(`App update could not fetch ${path}`);
                 if (path === "./" || path === "./index.html") {
                     const html = await response.clone().text();
-                    if (!/app\.js\?v=176/.test(html)) throw new Error("The updated launch page is not available yet.");
+                    if (!/app\.js\?v=179/.test(html)) throw new Error("The updated launch page is not available yet.");
                 }
                 return [request, response];
             }));
