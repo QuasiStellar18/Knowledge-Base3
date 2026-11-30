@@ -55,6 +55,8 @@ const DEFAULT_STRUCTURE = {
         auctionOwnership: [],
         auctionHistory: [],
         auctionTrades: [],
+        auctionBlackHearts: [],
+        auctionValueHistory: [],
         allowAuctionBotTrades: false,
         auctionBalances: {},
         auctionSessions: {},
@@ -76,7 +78,9 @@ const UNLOCK_SESSION_KEY = "knowledgeDiscordUnlocked";
 const MAX_LOCAL_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_LOCAL_IMAGES_PER_SEND = 12;
 const IMAGE_DRAFT_WHEEL_SPIN_MS = 1800;
-const APP_BUILD_VERSION = "175";
+const APP_BUILD_VERSION = "176";
+const AUCTION_BLACK_HEART = "🖤";
+const AUCTION_HEART_ESCROW = "black-heart-escrow";
 const TOURNAMENT_SIZES = [4, 8, 16, 32, 64, 128, 256];
 
 function hasUnlockSession() {
@@ -429,6 +433,7 @@ function lockWorkspace() {
     stopPunishmentChallenge();
     stopAuctionDinner();
     stopAuctionSlideshow(false);
+    state.auctionBlackHeartResolution?.close(false);
     stopMetronome();
     stopRandomZoomSlideshow();
     stopRouletteSlideshow({ restoreMetronome: false, render: false });
@@ -490,6 +495,8 @@ function normalizeStructure(savedStructure) {
             auctionOwnership: Array.isArray(base.settings?.auctionOwnership) ? base.settings.auctionOwnership : [],
             auctionHistory: Array.isArray(base.settings?.auctionHistory) ? base.settings.auctionHistory : [],
             auctionTrades: Array.isArray(base.settings?.auctionTrades) ? base.settings.auctionTrades : [],
+            auctionBlackHearts: Array.isArray(base.settings?.auctionBlackHearts) ? base.settings.auctionBlackHearts : [],
+            auctionValueHistory: Array.isArray(base.settings?.auctionValueHistory) ? base.settings.auctionValueHistory : [],
             auctionBalances: base.settings?.auctionBalances && typeof base.settings.auctionBalances === "object" && !Array.isArray(base.settings.auctionBalances) ? base.settings.auctionBalances : {},
             auctionSessions: base.settings?.auctionSessions && typeof base.settings.auctionSessions === "object" && !Array.isArray(base.settings.auctionSessions) ? base.settings.auctionSessions : {},
             censorPresets: Array.isArray(base.settings?.censorPresets) ? base.settings.censorPresets.slice(-12) : []
@@ -1180,6 +1187,7 @@ function renderAuctionViews() {
         [{ id: "auction-settings", type: "auctionSettings", label: "auction settings", prefix: "⚙", title: "Create personalities and manage auction settings" },
          { id: "blind-auction", type: "blindAuction", label: "photo auction", prefix: "◈", title: "Bid against local programmed opponents" },
          { id: "auction-economy", type: "auctionEconomy", label: "economy", prefix: "$", title: "View balances, market values, and recent sales" },
+         { id: "black-heart", type: "auctionBlackHeart", label: `black-heart${getAuctionBlackHearts().some((heart) => !heart.resolvedAt) ? ` (${getAuctionBlackHearts().filter((heart) => !heart.resolvedAt).length})` : ""}`, prefix: "🖤", title: "Resolve Black Hearts and claim their payments" },
          { id: "auction-market-inbox", type: "auctionMarketInbox", label: `market sale inbox${getPendingAuctionMarketSales().length ? ` (${getPendingAuctionMarketSales().length})` : ""}`, prefix: "⇢", title: "Review all personality market-sale proposals" },
          { id: "auction-exhibition", type: "auctionExhibition", label: "exhibition night", prefix: "✧", title: "Browse bidder showcases and choose a winner" },
          { id: "auction-seasons", type: "auctionSeasons", label: "auction seasons", prefix: "◷", title: "Local auction season recaps" },
@@ -1359,6 +1367,8 @@ async function openView(type, id) {
         state.auctionEconomyPageLimit = 12;
         await ensureServerMessagesLoaded();
         await ensureAuctionPhotoRefsLoaded(getAuctionOwnership().map((item) => item.ref));
+    } else if (type === "auctionBlackHeart") {
+        await ensureAuctionPhotoRefsLoaded(getAuctionBlackHearts().map((heart) => heart.ref));
     } else if (type === "auctionExhibition" || type === "auctionSeasons") {
         if (type === "auctionExhibition" && state.auctionExhibition?.serverId !== getActiveServer()?.id) state.auctionExhibition = null;
         const exhibit = state.auctionExhibition;
@@ -1567,6 +1577,7 @@ function renderHeader() {
     if (state.activeView.type === "auctionSettings") { els.activeTitle.textContent = "Auction settings"; els.activeMeta.textContent = "Create local personalities and manage auction options"; return; }
     if (state.activeView.type === "auctionMarketInbox") { els.activeTitle.textContent = "Market sale inbox"; els.activeMeta.textContent = "Review personality proposals · local to this server"; return; }
     if (state.activeView.type === "auctionEconomy") { els.activeTitle.textContent = "Auction economy"; els.activeMeta.textContent = "Balances, photo values, and recent auction sales for this server"; return; }
+    if (state.activeView.type === "auctionBlackHeart") { els.activeTitle.textContent = "#black-heart"; els.activeMeta.textContent = "Pending and resolved Black Hearts"; return; }
     if (state.activeView.type === "blindAuction") {
         els.activeTitle.textContent = "Photo Auction";
         els.activeMeta.textContent = "Bid local points against programmed opponents";
@@ -1639,7 +1650,7 @@ function renderMessages() {
     if (state.activeView.type !== "blindAuction" && state.blindAuction.screen === "play" && auctionPacingDelay()) { cancelAuctionAutoTurn(); state.blindAuction.autoPacingPaused = true; }
     document.body.classList.toggle("audioViewOpen", ["audioLibrary", "audioSettings"].includes(state.activeView.type));
     document.body.classList.toggle("personalityGameOpen", state.activeView.type === "personalityGames");
-    document.body.classList.toggle("auctionViewOpen", ["blindAuction", "auctionSettings", "auctionOwner", "auctionMarketInbox", "auctionEconomy", "auctionExhibition", "auctionSeasons", "auctionDinner", "auctionCompare", "auctionScrapbook", "relationshipMap", "personalityGames", "punishmentChallenge"].includes(state.activeView.type));
+    document.body.classList.toggle("auctionViewOpen", ["blindAuction", "auctionSettings", "auctionOwner", "auctionMarketInbox", "auctionEconomy", "auctionBlackHeart", "auctionExhibition", "auctionSeasons", "auctionDinner", "auctionCompare", "auctionScrapbook", "relationshipMap", "personalityGames", "punishmentChallenge"].includes(state.activeView.type));
     releaseRenderedObjectUrls();
     els.messages.innerHTML = "";
 
@@ -1717,6 +1728,7 @@ function renderMessages() {
     if (state.activeView.type === "auctionSettings") { renderSettingsPage(true); return; }
     if (state.activeView.type === "auctionMarketInbox") { renderAuctionMarketInbox(); return; }
     if (state.activeView.type === "auctionEconomy") { renderAuctionEconomy(); return; }
+    if (state.activeView.type === "auctionBlackHeart") { renderAuctionBlackHeartChannel(); return; }
     if (state.activeView.type === "auctionExhibition") { renderAuctionExhibition(); return; }
     if (state.activeView.type === "auctionSeasons") { renderAuctionSeasons(); return; }
     if (state.activeView.type === "auctionDinner") { renderAuctionDinner(); return; }
@@ -2964,8 +2976,7 @@ function chooseThisOrThatPair(winnerStays = null) {
     return [first, drawCandidate(candidates.filter((item) => photoRefKey(item.ref) !== photoRefKey(first.ref)))];
 }
 
-function getThisOrThatInsights() {
-    const serverId = getActiveServer()?.id;
+function getThisOrThatInsights(serverId = getActiveServer()?.id) {
     const history = (state.structure.settings.thisOrThatHistory || [])
         .filter((round) => round.winner && round.loser)
         .filter((round) => (round.serverId || getChannelServer(round.winner.channelId)?.id) === serverId);
@@ -3465,15 +3476,15 @@ function renderLegacyBlindAuction() {
 
 // Auction channels are views over the original photos, not copies or moves.
 function auctionPhotoKey(ref) { return `${ref?.messageId || ""}:${ref?.attachmentId || ""}`; }
-function getAuctionBidders() { return (state.structure.settings.auctionBidders || []).filter((item) => item.serverId === getActiveServer()?.id); }
-function getAuctionOwnership() { return (state.structure.settings.auctionOwnership || []).filter((item) => item.serverId === getActiveServer()?.id); }
+function getAuctionBidders(serverId = getActiveServer()?.id) { return (state.structure.settings.auctionBidders || []).filter((item) => item.serverId === serverId); }
+function getAuctionOwnership(serverId = getActiveServer()?.id) { return (state.structure.settings.auctionOwnership || []).filter((item) => item.serverId === serverId); }
 function getAuctionConsignmentSettings() { const value = state.structure.settings.auctionConsignment || {}; return { enabled: value.enabled === true, feePercent: Number.isInteger(Number(value.feePercent)) ? Math.max(0, Math.min(100, Number(value.feePercent))) : 0 }; }
 function getAuctionConsignments(serverId = getActiveServer()?.id) { return (Array.isArray(state.structure.settings.auctionConsignments) ? state.structure.settings.auctionConsignments : []).filter((item) => item.serverId === serverId && item.ref?.messageId && item.ref?.attachmentId && item.sellerId); }
 function getValidAuctionConsignments(serverId = getActiveServer()?.id) { const owned = (state.structure.settings.auctionOwnership || []).filter((item) => item.serverId === serverId); const seen = new Set(); return getAuctionConsignments(serverId).filter((entry) => { const key = auctionPhotoKey(entry.ref); if (seen.has(key) || !owned.some((item) => item.ownerId === entry.sellerId && auctionPhotoKey(item.ref) === key)) return false; seen.add(key); return true; }); }
-function getAuctionHistory() { return (state.structure.settings.auctionHistory || []).filter((item) => item.serverId === getActiveServer()?.id); }
+function getAuctionHistory(serverId = getActiveServer()?.id) { return (state.structure.settings.auctionHistory || []).filter((item) => item.serverId === serverId); }
 function getAuctionTrades() { return (state.structure.settings.auctionTrades || []).filter((item) => item.serverId === getActiveServer()?.id); }
 function getArchivedAuctionBidders(serverId = getActiveServer()?.id) { return (Array.isArray(state.structure.settings.auctionArchivedBidders) ? state.structure.settings.auctionArchivedBidders : []).filter((entry) => entry.serverId === serverId && entry.bidder?.id); }
-function getAuctionOwnerName(id) { return id === "john" ? "John" : getAuctionBidders().find((item) => item.id === id)?.name || getArchivedAuctionBidders().find((entry) => entry.bidder.id === id)?.bidder.name || "Former bidder"; }
+function getAuctionOwnerName(id) { return id === "john" ? "John" : id === AUCTION_HEART_ESCROW ? "Black Heart escrow" : getAuctionBidders().find((item) => item.id === id)?.name || getArchivedAuctionBidders().find((entry) => entry.bidder.id === id)?.bidder.name || "Former bidder"; }
 
 let auctionRelationshipCache = { history: null, trades: null, serverId: null, records: new Map() };
 function getAuctionRelationshipRecords() {
@@ -3516,10 +3527,10 @@ function auctionRivalryBoost(bidder, competitors) {
 
 function releaseAuctionOwnershipPatch(serverId = null) {
     const settings = state.structure.settings, ownership = settings.auctionOwnership || [];
-    const released = ownership.filter((item) => !serverId || item.serverId === serverId);
+    const released = ownership.filter((item) => item.ownerId !== AUCTION_HEART_ESCROW && (!serverId || item.serverId === serverId));
     const createdAt = new Date().toISOString();
     return {
-        auctionOwnership: serverId ? ownership.filter((item) => item.serverId !== serverId) : [],
+        auctionOwnership: ownership.filter((item) => item.ownerId === AUCTION_HEART_ESCROW || (serverId && item.serverId !== serverId)),
         auctionOwnershipEvents: [...(settings.auctionOwnershipEvents || []), ...released.map((item) => ({ serverId: item.serverId, ref: item.ref, fromOwnerId: item.ownerId, type: "release", createdAt }))],
         auctionConsignments: serverId ? (settings.auctionConsignments || []).filter((entry) => entry.serverId !== serverId) : []
     };
@@ -3581,7 +3592,7 @@ function auctionPhotoMessage(ref) {
 }
 function auctionPhotoTraits(ref, candidate = null) {
     const message = candidate?.message || auctionPhotoMessage(ref) || {};
-    return { channelId: ref?.channelId || "", tags: (Array.isArray(message.tags) ? message.tags : []).map((tag) => String(tag).trim().toLowerCase()).filter(Boolean), emojis: (Array.isArray(message.reactions) ? message.reactions : []).filter((emoji) => typeof emoji === "string" && emoji) };
+    return { channelId: ref?.channelId || "", tags: (Array.isArray(message.tags) ? message.tags : []).map((tag) => String(tag).trim().toLowerCase()).filter(Boolean), emojis: [...auctionBlackHeartReactions(message, Boolean(auctionBlackHeartForPhoto(ref)))] };
 }
 function getAuctionPersonalitySliders(bidder) {
     const raw = bidder?.personality?.sliders || {};
@@ -4186,24 +4197,253 @@ function getAuctionTradeValues() {
     return new Map(images.map((item, index) => [auctionPhotoKey(item.ref), 25 + 75 * (images.length < 2 ? 1 : 1 - index / (images.length - 1))]));
 }
 function auctionTradeValue(ref, values) { return values.get(auctionPhotoKey(ref)) ?? 62.5; }
-function getAuctionMarketData() {
-    const scores = new Map(getThisOrThatInsights().images.map(({ ref, score, games }) => [auctionPhotoKey(ref), 62.5 + 37.5 * score / (games + 4)]));
+function getAuctionBlackHearts(serverId = getActiveServer()?.id) {
+    return (state.structure.settings.auctionBlackHearts || []).filter((heart) => heart.serverId === serverId);
+}
+let auctionBlackHeartPhotoIndex = { records: null, photos: new Map() };
+function auctionBlackHeartForPhoto(ref) {
+    const records = state.structure.settings.auctionBlackHearts;
+    if (!records?.length) return null;
+    if (auctionBlackHeartPhotoIndex.records !== records) auctionBlackHeartPhotoIndex = { records, photos: new Map(records.map((heart) => [auctionPhotoKey(heart.ref), heart])) };
+    return auctionBlackHeartPhotoIndex.photos.get(auctionPhotoKey(ref));
+}
+function getAuctionMarketData(serverId = getActiveServer()?.id, hearts = getAuctionBlackHearts(serverId)) {
+    const scores = new Map(getThisOrThatInsights(serverId).images.map(({ ref, score, games }) => [auctionPhotoKey(ref), 62.5 + 37.5 * score / (games + 4)]));
     const purchases = new Map();
-    getAuctionHistory().forEach((sale) => auctionResultPhotos(sale).forEach((photo) => {
+    getAuctionHistory(serverId).forEach((sale) => auctionResultPhotos(sale).forEach((photo) => {
         const price = Number(photo.price), key = auctionPhotoKey(photo.ref);
         if (photo.ref && photo.price != null && Number.isFinite(price) && price >= 0 && (sale.createdAt || "") >= (purchases.get(key)?.createdAt || "")) purchases.set(key, { price, createdAt: sale.createdAt });
     }));
-    return { scores, purchases };
+    return { scores, purchases, hearts: new Map(hearts.map((heart) => [auctionPhotoKey(heart.ref), heart])) };
 }
 function auctionMarketBreakdown(item, data, message = auctionPhotoMessage(item.ref)) {
     const key = auctionPhotoKey(item.ref), rankValue = data.scores.get(key) ?? 62.5;
     const paid = data.purchases.get(key)?.price ?? (item.price == null ? NaN : Number(item.price));
     const price = Number.isFinite(paid) && paid >= 0 ? paid : null;
-    const reactions = new Set((message?.reactions || []).filter((emoji) => typeof emoji === "string" && emoji.trim())).size;
-    return { price, rankValue, reactions, value: Math.round((price === null ? rankValue : price / 2 + rankValue / 2) + 5 * reactions) };
+    const heart = data.hearts.get(key), reactions = auctionBlackHeartReactions(message, Boolean(heart)).size;
+    const growth = (heart?.accruedCents || 0) / 100;
+    return { price, rankValue, reactions, growth, value: Math.round((price === null ? rankValue : price / 2 + rankValue / 2) + 5 * reactions) + growth };
 }
 function auctionMarketValue(item, data = getAuctionMarketData()) { return auctionMarketBreakdown(item, data).value; }
 function auctionMoney(amount) { return `$${Number(amount).toLocaleString()}`; }
+
+function auctionBlackHeartReactions(message, marked) {
+    const reactions = new Set((message?.reactions || []).filter((emoji) => typeof emoji === "string" && emoji.trim()));
+    if (marked) reactions.add(AUCTION_BLACK_HEART);
+    return reactions;
+}
+function auctionBlackHeartCost(count) { return 400 + 200 * count; }
+function auctionBlackHeartGrowth(target, cards, reactionIndex) {
+    const key = auctionPhotoKey(target), match = new Set([...(reactionIndex.get(key) || []), AUCTION_BLACK_HEART]);
+    return cards.reduce((cents, card) => {
+        const otherKey = auctionPhotoKey(card.ref);
+        if (otherKey === key) return cents;
+        const reactions = reactionIndex.get(otherKey);
+        if (card.ref.channelId === target.channelId) return cents + (reactions?.size ? 500 : 200);
+        return cents + (reactions && [...reactions].some((emoji) => match.has(emoji)) ? 300 : 0);
+    }, 690);
+}
+
+function chooseAuctionBlackHeart(bidder, cards, ownerBalance, cost, market, reactionIndex) {
+    const available = cards.filter(({ ref }) => {
+        const attachment = findAttachment(ref), channel = getChannelById(ref.channelId);
+        return attachment && shouldShowAttachment(attachment) && channel && !channel.hidden && !getChannelCategory(ref.channelId)?.hidden && !market.hearts.has(auctionPhotoKey(ref));
+    });
+    if (!available.length) return null;
+    const risk = getAuctionPersonalitySliders(bidder).risk / 100;
+    const ranked = available.map((item) => ({ item, key: auctionPhotoKey(item.ref), value: auctionMarketValue(item, market), taste: auctionTasteMultiplier(bidder, item.ref) }));
+    if (ownerBalance < cost && ranked.reduce((sum, card) => sum + card.value, 0) < cost) return null;
+    const targets = ranked.map((target) => ({ ...target, growth: auctionBlackHeartGrowth(target.item.ref, cards, reactionIndex) }));
+    targets.sort((a, b) => b.growth * b.taste - a.growth * a.taste || b.value - a.value);
+    for (const target of targets.slice(0, 12)) {
+        const basket = [], costCents = cost * 100;
+        let paidCents = 0;
+        const give = ranked.filter((card) => card.key !== target.key).sort((a, b) => a.value * a.taste - b.value * b.taste);
+        for (const card of give) {
+            if (paidCents >= costCents) break;
+            basket.push(card);
+            paidCents += Math.round(card.value * 100);
+        }
+        const canPayCards = paidCents >= costCents;
+        if (ownerBalance < cost && !canPayCards) continue;
+        const cash = ownerBalance >= cost && (!canPayCards || ownerBalance >= cost * 1.5 || Math.random() < (bidder.personality?.moneyStyle === "saver" ? .28 : .65));
+        const surrendered = new Set(cash ? [] : basket.map((card) => card.key));
+        const retained = cards.filter((card) => !surrendered.has(auctionPhotoKey(card.ref)));
+        const payoff = auctionBlackHeartGrowth(target.item.ref, retained, reactionIndex) * (7 + 9 * risk) / costCents;
+        const chance = Math.min(.85, .08 + .17 * risk + payoff * .35 * target.taste);
+        if (Math.random() >= chance) return null;
+        return { ref: target.item.ref, payment: cash ? { type: "cash", amount: cost } : { type: "photos", refs: basket.map(({ item }) => item.ref), assessedCents: paidCents } };
+    }
+    return null;
+}
+
+function prepareAuctionBlackHearts(game) {
+    const { serverId } = game, settings = state.structure.settings;
+    const all = settings.auctionBlackHearts || [], previous = getAuctionBlackHearts(serverId), market = getAuctionMarketData(serverId, previous);
+    let ownership = settings.auctionOwnership || [];
+    const balances = { ...getAuctionBalances(serverId) }, cardsByBidder = new Map(), reactionIndex = new Map();
+    ownership.filter((item) => item.serverId === serverId && item.ownerId !== AUCTION_HEART_ESCROW).forEach((item) => {
+        if (!cardsByBidder.has(item.ownerId)) cardsByBidder.set(item.ownerId, []);
+        cardsByBidder.get(item.ownerId).push(item);
+        const key = auctionPhotoKey(item.ref);
+        reactionIndex.set(key, auctionBlackHeartReactions(auctionPhotoMessage(item.ref), market.hearts.has(key)));
+    });
+    const hearts = previous.map((heart) => {
+        const key = auctionPhotoKey(heart.ref);
+        if (!reactionIndex.has(key)) reactionIndex.set(key, auctionBlackHeartReactions(auctionPhotoMessage(heart.ref), true));
+        const lastGrowthCents = auctionBlackHeartGrowth(heart.ref, cardsByBidder.get(heart.bidderId) || [], reactionIndex);
+        const updated = { ...heart, lastGrowthCents, accruedCents: (heart.accruedCents || 0) + lastGrowthCents };
+        market.hearts.set(key, updated);
+        return updated;
+    });
+    const held = new Set(), events = [], at = new Date().toISOString();
+    const bidders = getAuctionBidders(serverId), participants = new Set(game.bidders.map((bidder) => bidder.id));
+    shuffledCopy(bidders.filter((bidder) => participants.has(bidder.id))).forEach((bidder) => {
+        const cost = auctionBlackHeartCost(hearts.length);
+        const choice = chooseAuctionBlackHeart(bidder, cardsByBidder.get(bidder.id) || [], balances[bidder.id] || 0, cost, market, reactionIndex);
+        if (!choice) return;
+        const sliders = getAuctionPersonalitySliders(bidder);
+        const bpm = Math.round(55 + sliders.competitive * .55 + sliders.risk * .4 + Math.random() * 12);
+        const heart = { id: newLocalGameRecordId(), serverId, bidderId: bidder.id, bidderName: bidder.name, cost, bpm, ...choice, createdAt: at, auctionId: game.auctionId, accruedCents: 0, lastGrowthCents: 0, liquidEarned: 0, resolvedAt: null };
+        hearts.push(heart);
+        const targetKey = auctionPhotoKey(heart.ref);
+        market.hearts.set(targetKey, heart); reactionIndex.get(targetKey)?.add(AUCTION_BLACK_HEART);
+        if (heart.payment.type === "cash") balances[bidder.id] -= cost;
+        else {
+            const keys = new Set(heart.payment.refs.map(auctionPhotoKey));
+            ownership = ownership.map((item) => {
+                if (item.serverId !== serverId || item.ownerId !== bidder.id || !keys.has(auctionPhotoKey(item.ref))) return item;
+                held.add(auctionPhotoKey(item.ref));
+                events.push({ serverId, type: "heart-escrow", ref: item.ref, fromOwnerId: bidder.id, toOwnerId: AUCTION_HEART_ESCROW, createdAt: at });
+                return { ...item, ownerId: AUCTION_HEART_ESCROW, heartEscrowId: heart.id };
+            });
+        }
+    });
+    const portfolioCents = Object.fromEntries(["john", ...bidders.map(({ id }) => id)].map((id) => [id, 0]));
+    ownership.forEach((item) => {
+        if (item.serverId === serverId && Object.hasOwn(portfolioCents, item.ownerId)) portfolioCents[item.ownerId] += Math.round(auctionMarketValue(item, market) * 100);
+    });
+    const changes = {
+        auctionBlackHearts: [...all.filter((heart) => heart.serverId !== serverId), ...hearts], auctionOwnership: ownership,
+        auctionBalances: { ...(settings.auctionBalances || {}), [serverId]: balances },
+        auctionValueHistory: [...(settings.auctionValueHistory || []), { serverId, auctionId: game.auctionId, at, portfolioCents }]
+    };
+    if (held.size) {
+        const refs = ownership.filter((item) => item.serverId === serverId && held.has(auctionPhotoKey(item.ref))).map((item) => item.ref);
+        changes.auctionTrades = invalidateAuctionTradesForRefs(serverId, refs);
+        changes.auctionMarketProposals = invalidateAuctionMarketProposals(serverId, refs);
+        changes.auctionConsignments = (settings.auctionConsignments || []).filter((item) => item.serverId !== serverId || !held.has(auctionPhotoKey(item.ref)));
+        changes.auctionOwnershipEvents = [...(settings.auctionOwnershipEvents || []), ...events];
+    }
+    return changes;
+}
+
+function auctionHeartPaymentLabel(heart) {
+    const { payment } = heart;
+    if (payment.type === "cash") return `${auctionMoney(payment.amount)} cash`;
+    const count = payment.refs.length;
+    return `${count} photo${count === 1 ? "" : "s"} appraised at ${auctionMoney(payment.assessedCents / 100)}`;
+}
+
+async function resolveAuctionBlackHeart(serverId, heartId) {
+    await saveAuctionChanges(() => {
+        if (state.blindAuction?.saving && state.blindAuction.serverId === serverId) throw new Error("Wait for the active auction save to finish.");
+        const settings = state.structure.settings, hearts = settings.auctionBlackHearts || [];
+        const heart = hearts.find((item) => item.serverId === serverId && item.id === heartId && !item.resolvedAt);
+        if (!heart) throw new Error("This Black Heart has already been resolved or is unavailable.");
+        const at = new Date().toISOString(), changes = { auctionBlackHearts: hearts.map((item) => item === heart ? { ...item, resolvedAt: at } : item) };
+        if (heart.payment.type === "cash") {
+            const balances = { ...getAuctionBalances(serverId) };
+            const session = getSavedAuctionSession(serverId), john = (session?.remaining ?? balances.john ?? 0) + heart.payment.amount;
+            if (!Number.isSafeInteger(john)) throw new Error("The balance is too large to claim this cash payment.");
+            changes.auctionBalances = { ...(settings.auctionBalances || {}), [serverId]: { ...balances, john } };
+            if (session) changes.auctionSessions = { ...(settings.auctionSessions || {}), [serverId]: { ...session, remaining: john } };
+        } else {
+            const ownership = settings.auctionOwnership || [], keys = new Set(heart.payment.refs.map(auctionPhotoKey));
+            const escrow = ownership.filter((item) => item.serverId === serverId && item.ownerId === AUCTION_HEART_ESCROW && item.heartEscrowId === heart.id);
+            if (escrow.length !== keys.size || !escrow.every((item) => keys.has(auctionPhotoKey(item.ref)))) throw new Error("The escrowed photos could not be verified.");
+            const held = new Set(escrow);
+            changes.auctionOwnership = ownership.map((item) => {
+                if (!held.has(item)) return item;
+                const { heartEscrowId, ...photo } = item;
+                return { ...photo, ownerId: "john", acquiredAt: at, acquiredVia: "black-heart" };
+            });
+            changes.auctionOwnershipEvents = [...(settings.auctionOwnershipEvents || []), ...escrow.map((item) => ({ serverId, type: "heart-claim", ref: item.ref, fromOwnerId: AUCTION_HEART_ESCROW, toOwnerId: "john", createdAt: at }))];
+        }
+        return changes;
+    });
+    const game = state.blindAuction, session = getSavedAuctionSession(serverId);
+    if (game.serverId === serverId && session?.auctionId === game.auctionId) game.remaining = session.remaining;
+    else if (game.serverId === serverId && game.screen === "results") game.remaining = getAuctionBalances(serverId).john ?? game.remaining;
+}
+
+function openAuctionBlackHeartResolution(heart) {
+    if (state.auctionBlackHeartResolution || heart.resolvedAt || !state.isUnlocked) return;
+    const dialog = document.createElement("dialog"); dialog.className = "auctionBlackHeartDialog"; dialog.setAttribute("aria-label", "Resolve Black Heart");
+    const heading = document.createElement("h3"), info = document.createElement("p"), status = document.createElement("p"), claim = document.createElement("button");
+    heading.textContent = "Resolve Black Heart";
+    info.textContent = `${heart.bidderName || getAuctionOwnerName(heart.bidderId)} chose ${heart.bpm} BPM. Resolve to claim ${auctionHeartPaymentLabel(heart)}.`;
+    status.setAttribute("role", "status");
+    claim.type = "button"; claim.className = "adventurePrimary"; claim.textContent = "Resolved";
+    const attachment = findAttachment(heart.ref), image = attachment ? document.createElement("img") : emptyPanel("The source photo is unavailable.");
+    const url = attachment?.blob ? URL.createObjectURL(attachment.blob) : "";
+    if (attachment) { image.src = url || attachment.dataUrl || ""; image.alt = attachment.note || attachment.name || "Black Heart photo"; }
+    dialog.append(heading, image, info, status, claim);
+    dialog.addEventListener("cancel", (event) => event.preventDefault());
+    document.body.appendChild(dialog);
+    dialog.showModal();
+    const previousRunning = Boolean(metronomeTimer);
+    if (previousRunning) stopMetronome();
+    let beat;
+    try {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (AudioContextClass) {
+            metronomeContext ||= new AudioContextClass();
+            metronomeContext.resume().catch(() => { if (dialog.open) status.textContent = "Metronome audio is unavailable."; });
+            playMetronomeClick(); beat = window.setInterval(playMetronomeClick, 60000 / heart.bpm);
+        } else status.textContent = "Metronome audio is unavailable.";
+    } catch (error) { console.warn("Could not start Black Heart metronome:", error); status.textContent = "Metronome audio is unavailable."; }
+    const close = (restoreBeat = true) => {
+        window.clearInterval(beat);
+        if (url) URL.revokeObjectURL(url);
+        dialog.close(); dialog.remove(); state.auctionBlackHeartResolution = null;
+        if (restoreBeat && previousRunning) startMetronome();
+    };
+    state.auctionBlackHeartResolution = { close };
+    claim.addEventListener("click", async () => {
+        claim.disabled = true; status.textContent = "Saving resolution…";
+        try {
+            await resolveAuctionBlackHeart(heart.serverId, heart.id);
+            if (dialog.open) close();
+            renderChannels();
+            if (state.activeView.type === "auctionBlackHeart") renderMessages();
+        } catch (error) { status.textContent = error.message || "Could not claim this payment."; claim.disabled = false; }
+    });
+}
+
+function renderAuctionBlackHeartChannel() {
+    const page = document.createElement("section"); page.className = "blindAuction auctionExtraPage blackHeartPage";
+    const title = document.createElement("h3"), description = document.createElement("p"), hearts = getAuctionBlackHearts();
+    title.textContent = "#black-heart";
+    description.textContent = `Personalities can buy a Black Heart for one of their photos after a completed auction. The next heart costs ${auctionMoney(auctionBlackHeartCost(hearts.length))}. Resolve a pending photo to claim its held payment.`;
+    page.append(title, description);
+    if (!hearts.length) page.appendChild(emptyPanel("No Black Hearts have been purchased in this server."));
+    const ordered = [...hearts].sort((a, b) => Number(Boolean(a.resolvedAt)) - Number(Boolean(b.resolvedAt)) || (a.resolvedAt && b.resolvedAt ? a.resolvedAt.localeCompare(b.resolvedAt) : b.createdAt.localeCompare(a.createdAt)));
+    ordered.forEach((heart) => {
+        const card = auctionImageCard(heart.ref, `${heart.bidderName || getAuctionOwnerName(heart.bidderId)} · ${heart.resolvedAt ? "Resolved" : "Pending"}`);
+        card.classList.add("blackHeartEntry");
+        const detail = document.createElement("p");
+        detail.textContent = `${heart.resolvedAt ? "Claimed" : "Held for John"} · ${auctionHeartPaymentLabel(heart)} · ${heart.bpm} BPM`;
+        const growth = document.createElement("small"); growth.textContent = `${auctionMoney((heart.accruedCents || 0) / 100)} added to photo value · ${auctionMoney(heart.liquidEarned || 0)} paid to sponsor across settled lots`;
+        card.append(detail, growth);
+        if (!heart.resolvedAt) {
+            const open = document.createElement("button"); open.type = "button"; open.textContent = "Open to resolve";
+            open.addEventListener("click", () => openAuctionBlackHeartResolution(heart)); card.appendChild(open);
+        }
+        page.appendChild(card);
+    });
+    els.messages.appendChild(page);
+}
 
 function renderAuctionTable(headers, rows) {
     const wrapper = document.createElement("div"), table = document.createElement("table"); wrapper.className = "auctionTableWrap";
@@ -4212,6 +4452,63 @@ function renderAuctionTable(headers, rows) {
     const body = table.createTBody();
     rows.forEach((values) => { const row = body.insertRow(); values.forEach((text) => { row.insertCell().textContent = text; }); });
     wrapper.appendChild(table); return wrapper;
+}
+
+function renderAuctionValueGraph() {
+    const section = document.createElement("section"), title = document.createElement("h3");
+    title.textContent = "Portfolio market value by auction"; section.appendChild(title);
+    const points = (state.structure.settings.auctionValueHistory || []).filter((entry) => entry.serverId === getActiveServer()?.id);
+    if (!points.length) { section.appendChild(emptyPanel("Finish an auction to record the first market-value snapshot.")); return section; }
+    const ids = [...new Set(points.flatMap((point) => Object.keys(point.portfolioCents || {})))];
+    const select = document.createElement("select"), label = document.createElement("label"), range = document.createElement("select"), rangeLabel = document.createElement("label");
+    label.textContent = "Players "; select.add(new Option("All players", "")); ids.forEach((id) => select.add(new Option(getAuctionOwnerName(id), id))); label.appendChild(select);
+    rangeLabel.textContent = "Auctions "; range.add(new Option("Last 24", "recent")); range.add(new Option("All recorded", "all")); rangeLabel.appendChild(range);
+    const canvas = document.createElement("canvas"), legend = document.createElement("ul"), data = document.createElement("details"), summary = document.createElement("summary");
+    const colors = ["#f799a8", "#73cdea", "#f0c77a", "#a1d88f", "#c2a6ff", "#fba274", "#f1a8da", "#9ed5c3"];
+    const color = (id) => colors[ids.indexOf(id) % colors.length];
+    legend.className = "auctionGraphLegend"; canvas.className = "auctionValueGraph"; canvas.setAttribute("aria-hidden", "true"); summary.textContent = "View graph data"; data.appendChild(summary);
+    section.append(label, rangeLabel, canvas, legend, data);
+    const draw = () => {
+        const shown = select.value ? [select.value] : ids, start = range.value === "all" ? 0 : Math.max(0, points.length - 24), sample = points.slice(start);
+        legend.replaceChildren(); shown.forEach((id) => { const entry = document.createElement("li"), mark = document.createElement("span"); mark.style.backgroundColor = color(id); entry.append(mark, document.createTextNode(getAuctionOwnerName(id))); legend.appendChild(entry); });
+        data.replaceChildren(summary);
+        if (data.open) data.appendChild(renderAuctionTable(["Auction", ...shown.map(getAuctionOwnerName)], sample.map((point, index) => [start + index + 1, ...shown.map((id) => point.portfolioCents?.[id] == null ? "—" : auctionMoney(point.portfolioCents[id] / 100))])));
+        const width = Math.max(310, Math.min(900, els.messages.clientWidth - 48)), height = 260;
+        const context = canvas.getContext("2d"); if (!context) return;
+        const ratio = Math.min(2, window.devicePixelRatio || 1); canvas.width = width * ratio; canvas.height = height * ratio; context.scale(ratio, ratio);
+        const left = 60, right = width - 14, top = 15, bottom = height - 28;
+        const maximum = sample.reduce((high, point) => shown.reduce((value, id) => Math.max(value, (point.portfolioCents?.[id] || 0) / 100), high), 0);
+        const unit = 10 ** Math.floor(Math.log10(Math.max(1, maximum / 4))), upper = Math.max(4, Math.ceil(maximum / (4 * unit)) * 4 * unit);
+        const x = (index) => sample.length === 1 ? (left + right) / 2 : left + index * (right - left) / (sample.length - 1);
+        const y = (value) => bottom - value * (bottom - top) / upper;
+        context.font = "12px system-ui"; context.fillStyle = "#f6eaf1"; context.strokeStyle = "#745c70";
+        for (let line = 0; line <= 4; line++) {
+            const dollars = upper * line / 4, position = y(dollars);
+            context.beginPath(); context.moveTo(left, position); context.lineTo(right, position); context.stroke();
+            context.textAlign = "right"; context.fillText(auctionMoney(dollars), left - 6, position + 4, left - 7);
+        }
+        context.textAlign = "center";
+        const ticks = Math.min(5, sample.length);
+        for (let tick = 0; tick < ticks; tick++) {
+            const index = ticks === 1 ? 0 : Math.round(tick * (sample.length - 1) / (ticks - 1));
+            context.fillText(String(start + index + 1), x(index), bottom + 17);
+        }
+        shown.forEach((id) => {
+            context.strokeStyle = color(id); context.fillStyle = color(id); context.lineWidth = 2;
+            let connected = false;
+            context.beginPath();
+            sample.forEach((point, index) => {
+                const value = point.portfolioCents?.[id];
+                if (value == null) { connected = false; return; }
+                if (connected) context.lineTo(x(index), y(value / 100)); else context.moveTo(x(index), y(value / 100));
+                connected = true;
+            });
+            context.stroke();
+            sample.forEach((point, index) => { const value = point.portfolioCents?.[id]; if (value != null) { context.beginPath(); context.arc(x(index), y(value / 100), 2.5, 0, Math.PI * 2); context.fill(); } });
+        });
+    };
+    select.addEventListener("change", draw); range.addEventListener("change", draw); data.addEventListener("toggle", draw); draw();
+    return section;
 }
 
 function renderAuctionEconomy() {
@@ -4227,9 +4524,11 @@ function renderAuctionEconomy() {
     });
     const section = (title) => { const block = document.createElement("section"), heading = document.createElement("h3"); heading.textContent = title; block.appendChild(heading); page.appendChild(block); return block; };
     const wallets = section("Current balances"), totals = document.createElement("p");
-    const cash = people.reduce((sum, person) => sum + (balances[person.id] || 0), 0), portfolioTotal = [...portfolios.values()].reduce((sum, value) => sum + value.value, 0);
-    totals.textContent = `${auctionMoney(cash)} in bidder balances · ${ownership.length} owned photos worth an estimated ${auctionMoney(portfolioTotal)}`;
+    const cash = people.reduce((sum, person) => sum + (balances[person.id] || 0), 0);
+    const portfolioTotal = people.reduce((sum, person) => sum + (portfolios.get(person.id)?.value || 0), 0), photoCount = people.reduce((sum, person) => sum + (portfolios.get(person.id)?.count || 0), 0);
+    totals.textContent = `${auctionMoney(cash)} in bidder balances · ${photoCount} photos in player portfolios worth an estimated ${auctionMoney(portfolioTotal)}`;
     wallets.append(totals, renderAuctionTable(["Bidder", "Balance", "Photos owned", "Portfolio value"], people.map((person) => [person.name, balances[person.id] === undefined ? "Not funded yet" : auctionMoney(balances[person.id]), portfolios.get(person.id)?.count || 0, auctionMoney(portfolios.get(person.id)?.value || 0)])));
+    page.appendChild(renderAuctionValueGraph());
     const marketSection = section("Most valuable photos"), help = document.createElement("p");
     help.textContent = "Estimates update with the latest This or That results. When a purchase price is recorded, it carries equal weight with the ranking estimate. Each distinct reaction on the source post adds $5.";
     marketSection.appendChild(help);
@@ -4240,7 +4539,7 @@ function renderAuctionEconomy() {
     const limit = state.auctionEconomyPageLimit || 12, list = document.createElement("div"); list.className = "blindAuctionResults";
     ranked.slice(0, limit).forEach((item) => {
         const card = auctionImageCard(item.ref, `${auctionMoney(item.value)} · ${item.ownerId ? getAuctionOwnerName(item.ownerId) : "Unowned"}`);
-        const detail = document.createElement("small"); detail.textContent = `${item.price === null ? "No recorded purchase" : `Last paid ${auctionMoney(item.price)}`} · ranking estimate ${auctionMoney(Math.round(item.rankValue))} · ${item.reactions} reaction${item.reactions === 1 ? "" : "s"}`;
+        const detail = document.createElement("small"); detail.textContent = `${item.price === null ? "No recorded purchase" : `Last paid ${auctionMoney(item.price)}`} · ranking estimate ${auctionMoney(Math.round(item.rankValue))} · ${item.reactions} reaction${item.reactions === 1 ? "" : "s"}${item.growth ? ` · ${auctionMoney(item.growth)} Black Heart growth` : ""}`;
         card.appendChild(detail); list.appendChild(card);
     });
     marketSection.appendChild(ranked.length ? list : emptyPanel("Add gallery photos to see market estimates."));
@@ -4271,9 +4570,13 @@ function auctionTradeBotAccepts(bidder, givenRef, receivedRef, values, noise = t
     const attachment = getAuctionPersonalitySliders(bidder).attachment;
     const favoriteKey = `favorites:${bidder.id}`; let favorites = preferenceCache?.get(favoriteKey);
     if (!favorites) { favorites = new Set(getAuctionPersonalFavorites(bidder).map(auctionPhotoKey)); preferenceCache?.set(favoriteKey, favorites); }
+    const marketKey = `market:${bidder.serverId}`;
+    let market = preferenceCache?.get(marketKey);
+    if (!market) { market = getAuctionMarketData(bidder.serverId); preferenceCache?.set(marketKey, market); }
+    const value = (ref) => .65 * auctionMarketValue({ ref }, market) + .35 * auctionTradeValue(ref, values);
     const given = Array.isArray(givenRef) ? givenRef : [givenRef], received = Array.isArray(receivedRef) ? receivedRef : [receivedRef];
-    const giveValue = given.reduce((sum, ref) => { const holding = (1 + Math.max(0, taste(ref) - 1) * ((attachment - 50) / 100)) * (favorites.has(auctionPhotoKey(ref)) ? 1.1 + attachment / 500 : 1); return sum + auctionTradeValue(ref, values) * preference(ref) * taste(ref) * holding; }, 0);
-    const receiveValue = received.reduce((sum, ref) => sum + auctionTradeValue(ref, values) * preference(ref) * taste(ref), 0);
+    const giveValue = given.reduce((sum, ref) => { const holding = (1 + Math.max(0, taste(ref) - 1) * ((attachment - 50) / 100)) * (favorites.has(auctionPhotoKey(ref)) ? 1.1 + attachment / 500 : 1); return sum + value(ref) * preference(ref) * taste(ref) * holding; }, 0);
+    const receiveValue = received.reduce((sum, ref) => sum + value(ref) * preference(ref) * taste(ref), 0);
     return received.length > 0 && given.length > 0 && receiveValue * (1 + variation) >= giveValue * (auctionTradeThreshold(bidder) + adjustment);
 }
 function auctionTradeRefs(trade, side) { const list = trade?.[`${side}Refs`]; return Array.isArray(list) ? list.filter(Boolean) : trade?.[`${side}Ref`] ? [trade[`${side}Ref`]] : []; }
@@ -4470,6 +4773,11 @@ function renderAuctionMarketInbox() {
 
 let auctionOwnerCache = { records: null, serverId: null, map: new Map() };
 function addAuctionOwnerBadge(element, ref) {
+    const heart = auctionBlackHeartForPhoto(ref);
+    if (heart) {
+        const reaction = document.createElement("span"); reaction.className = "auctionBlackHeartReaction"; reaction.textContent = AUCTION_BLACK_HEART;
+        reaction.title = "Black Heart"; reaction.setAttribute("aria-label", "Black Heart reaction"); element.appendChild(reaction);
+    }
     if (state.structure.settings.showAuctionOwners === false) return;
     const records = state.structure.settings.auctionOwnership || [], serverId = getActiveServer()?.id;
     if (auctionOwnerCache.records !== records || auctionOwnerCache.serverId !== serverId) {
@@ -4503,7 +4811,7 @@ function saveAuctionChanges(changes, options = {}) {
 function buildNuclearAuctionResetPatch(settings) {
     const patch = {};
     Object.entries(settings || {}).forEach(([key, value]) => { if (!key.startsWith("auction") || key === "auctionFreshStartVersion") return; patch[key] = Array.isArray(value) ? [] : value && typeof value === "object" ? {} : typeof value === "boolean" ? false : typeof value === "number" ? 0 : typeof value === "string" ? "" : null; });
-    Object.assign(patch, { auctionBidders: [], auctionArchivedBidders: [], auctionOwnership: [], auctionHistory: [], auctionTrades: [], auctionMarketProposals: [], auctionConsignments: [], auctionOwnershipEvents: [], auctionDinnerHistory: [], auctionExhibitionHistory: [], auctionMilestones: [], auctionSeasonCompletions: [], auctionBalances: {}, auctionSessions: {}, auctionRelationshipOverrides: {}, auctionScrapbookEdits: {}, auctionSeasonSizes: {}, auctionEconomy: {}, auctionPersonalitySettings: {}, auctionConsignment: {}, auctionRosterTopCount: 25, allowAuctionBotTrades: false, showAuctionOwners: true, auctionFreshStartVersion: 127 });
+    Object.assign(patch, { auctionBidders: [], auctionArchivedBidders: [], auctionOwnership: [], auctionHistory: [], auctionTrades: [], auctionMarketProposals: [], auctionConsignments: [], auctionOwnershipEvents: [], auctionDinnerHistory: [], auctionExhibitionHistory: [], auctionMilestones: [], auctionSeasonCompletions: [], auctionBlackHearts: [], auctionValueHistory: [], auctionBalances: {}, auctionSessions: {}, auctionRelationshipOverrides: {}, auctionScrapbookEdits: {}, auctionSeasonSizes: {}, auctionEconomy: {}, auctionPersonalitySettings: {}, auctionConsignment: {}, auctionRosterTopCount: 25, allowAuctionBotTrades: false, showAuctionOwners: true, auctionFreshStartVersion: 127 });
     return patch;
 }
 async function nuclearResetAuctionData() {
@@ -4511,7 +4819,7 @@ async function nuclearResetAuctionData() {
     state.auctionNuclearResetBusy = true;
     try {
         await saveAuctionChanges(() => buildNuclearAuctionResetPatch(state.structure.settings), { duringNuclearReset: true });
-        try { stopAuctionSlideshow(); stopAuctionDinner(); stopPunishmentChallenge(); } catch (error) { console.warn("Auction data was reset, but playback could not be stopped cleanly:", error); }
+        try { stopAuctionSlideshow(); stopAuctionDinner(); stopPunishmentChallenge(); state.auctionBlackHeartResolution?.close(false); } catch (error) { console.warn("Auction data was reset, but playback could not be stopped cleanly:", error); }
         Object.assign(state.blindAuction, { screen: "setup", serverId: null, sequence: [], results: [], index: 0, saving: false, pendingAuction: null, consignmentLots: {}, slideshow: null });
         state.auctionExhibition = null; state.auctionDinner = null; state.punishmentChallenge = null; state.personalityGame = null; state.auctionPersonalityDraft = null; state.auctionTradeDraft = null; state.auctionPersonalityNotice = "All auction data was reset across every server.";
         return true;
@@ -4650,7 +4958,7 @@ function auctionRankValue(ref) {
     return images.length < 2 ? 1 : 1 - index / (images.length - 1);
 }
 
-function auctionBotBid(bidder, game, quality, competitors, ref, explanation) {
+function auctionBotBid(bidder, game, quality, competitors, ref, explanation, marketValue = 63) {
     const remaining = game.balances[bidder.id] || 0;
     const roundsLeft = game.sequence.length - game.index, start = game.startBalances?.[bidder.id] ?? remaining;
     const mood = game.moods?.[bidder.id];
@@ -4678,9 +4986,10 @@ function auctionBotBid(bidder, game, quality, competitors, ref, explanation) {
     const budgetPerLot = .8 * start / game.sequence.length + .2 * remaining / Math.max(roundsLeft, Math.ceil(game.sequence.length / 3));
     const reserveRate = style === "saver" ? .5 : style === "spender" ? .02 : .18;
     const reserve = allIn ? 0 : Math.floor(remaining * reserveRate * (1 - risk * .6) * getAuctionEconomy().carryPercent / 100);
-    const value = budgetPerLot * (.5 + 1.8 * interest) * (Number(strategy.factor) || 1) * competitive * Math.max(.15, 1 + noise) * (1 + rivalry) * moodFactor * timing * (jump ? 2.3 : 1);
+    const marketFactor = 1 + Math.max(-.2, Math.min(.5, (marketValue - 63) / 180)) * (1 - blur);
+    const value = budgetPerLot * (.5 + 1.8 * interest) * (Number(strategy.factor) || 1) * competitive * Math.max(.15, 1 + noise) * (1 + rivalry) * moodFactor * timing * (jump ? 2.3 : 1) * marketFactor;
     const bid = passed ? 0 : allIn ? remaining : Math.max(1, Math.min(remaining - reserve, Math.round(value)));
-    Object.assign(explanation, { quality: perceived, strategy: strategy.name || "Balanced", noise, rivalry, taste: adjustedTaste, competitive, wishBoost, mood: settings.moods ? mood : null, wish: wish ? (wish.revealed ? "revealed" : "private") : null, reserve, remaining, roundsLeft, calculated: bid, goal: goal > 0, blur, passed, jump, allIn });
+    Object.assign(explanation, { quality: perceived, strategy: strategy.name || "Balanced", noise, rivalry, taste: adjustedTaste, competitive, wishBoost, mood: settings.moods ? mood : null, wish: wish ? (wish.revealed ? "revealed" : "private") : null, reserve, remaining, roundsLeft, calculated: bid, goal: goal > 0, blur, passed, jump, allIn, marketFactor });
     return bid;
 }
 
@@ -4700,12 +5009,12 @@ function createOpenAuctionLot(game) {
     const refs = auctionLotRefs(game), type = auctionRoundType(game);
     const seller = game.consignmentLots?.[auctionPhotoKey(refs[0])]?.sellerId, minimum = type === "reserve" ? Math.max(1, Number(game.auctionFormat.minimum) || 5) : 1;
     const order = ["john", ...game.bidders.map((bidder) => bidder.id)].filter((id) => id !== seller);
-    const caps = {}, explanations = {}, choices = {}, values = getAuctionTradeValues();
-    const photos = refs.map((ref, index) => ({ ref, index, quality: (auctionTradeValue(ref, values) - 25) / 75, ranked: values.has(auctionPhotoKey(ref)), available: Boolean(findAttachment(ref)) }));
+    const caps = {}, explanations = {}, choices = {}, values = getAuctionTradeValues(), market = getAuctionMarketData(game.serverId);
+    const photos = refs.map((ref, index) => ({ ref, index, quality: (auctionTradeValue(ref, values) - 25) / 75, ranked: values.has(auctionPhotoKey(ref)), available: Boolean(findAttachment(ref)), marketValue: auctionMarketValue({ ref }, market) }));
     game.bidders.filter((bidder) => bidder.id !== seller).forEach((bidder) => {
         const competitors = order.filter((id) => id !== bidder.id);
         const bids = photos.map((photo) => {
-            const explanation = {}, bid = photo.available ? auctionBotBid(bidder, game, photo.quality, competitors, photo.ref, explanation) : 0;
+            const explanation = {}, bid = photo.available ? auctionBotBid(bidder, game, photo.quality, competitors, photo.ref, explanation, photo.marketValue) : 0;
             return { ...photo, bid, explanation };
         });
         const favorite = bids.sort((a, b) => b.bid - a.bid || auctionPersonalScore(bidder, b.ref, values) - auctionPersonalScore(bidder, a.ref, values))[0];
@@ -4716,12 +5025,11 @@ function createOpenAuctionLot(game) {
     });
     const lot = { index: game.index, order, turnIndex: 0, passed: [], highBid: 0, highBidder: null, events: [], caps, explanations, choices, minimum };
     if (type === "dutch") {
-        lot.order = ["john", ...shuffledCopy(order.filter((id) => id !== "john"))];
-        const balances = [game.remaining, ...Object.values(game.balances)];
-        const average = balances.reduce((sum, value) => sum + value / balances.length, 0);
-        const regularOpening = Math.min(Math.max(...balances), Math.round(average * Math.max(.2, 2.6 / (game.secondChanceStart ?? game.sequence.length))));
+        lot.order = shuffledCopy(order);
+        const highestBalance = Math.max(game.remaining, ...Object.values(game.balances));
+        const regularOpening = Math.min(Number.MAX_SAFE_INTEGER, highestBalance + Math.ceil(highestBalance / 4));
         lot.ask = Math.max(1, isSecondChanceLot(game) ? Math.floor(regularOpening / 2) : regularOpening);
-        lot.drop = Math.max(1, Math.ceil(lot.ask / 6));
+        lot.drop = auctionDutchDrop(lot.ask);
         lot.events.push({ action: "open", amount: lot.ask });
     }
     return lot;
@@ -4730,6 +5038,7 @@ function canBidOnAuctionLot(game, refs = auctionLotRefs(game)) {
     return auctionRoundType(game) === "choice" ? refs.some((ref) => findAttachment(ref)) : refs.length > 0 && refs.every((ref) => findAttachment(ref));
 }
 function auctionBotRaiseIncrement(required) { return required >= 10 ? Math.max(1, Math.floor(required * .08)) : 0; }
+function auctionDutchDrop(price) { return Math.max(1, Math.ceil(price * .05)); }
 function applyOpenAuctionTurn(game, original, amount) {
     const lot = structuredClone(original), actor = lot.order[lot.turnIndex];
     if (!actor || lot.passed.includes(actor) || actor === lot.highBidder) throw new Error("This bidding turn is no longer available.");
@@ -4828,19 +5137,26 @@ async function advanceOpenAuctionTurn(amount, expectedIndex, expectedTurn, fastF
     await saveAuctionLotUpdate(game, original, next.lot);
 }
 
-async function advanceDutchAuction(accept, index, expectedPrice) {
+async function advanceDutchAuction(accept, index, expectedPrice, skipUnaffordable = false) {
     const game = state.blindAuction, original = game.openLot;
     if (game.saving || game.screen !== "play" || game.biddingMode !== "dutch" || game.index !== index || original?.ask !== expectedPrice) return;
     const available = canBidOnAuctionLot(game), { ask } = original;
     if (accept && (!available || ask > game.remaining)) return;
-    const winner = available ? (accept ? "john" : original.order.find((id) => id !== "john" && Math.min(original.caps[id], game.balances[id]) >= ask)) : null;
+    const bidders = available ? original.order.filter((id) => id === "john" ? accept : Math.min(original.caps[id], game.balances[id]) >= ask) : [];
+    // A saved lot reuses the same draw if its settlement has to be retried.
+    const draw = [...`${game.auctionId}:${index}:${ask}`].reduce((hash, char) => (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0, 17);
+    const winner = bidders.length ? bidders[draw % bidders.length] : null;
     if (winner || !available || ask === 1) {
-        const events = [...original.events, winner ? { id: winner, action: "accept", amount: ask } : { action: "unsold", amount: ask }];
-        await resolveAuctionBid(winner === "john" ? ask : 0, index, { ...original, highBid: winner ? ask : 0, highBidder: winner, events });
+        const events = [...original.events, ...bidders.map((id) => ({ id, action: "accept", amount: ask }))];
+        if (bidders.length > 1) events.push({ id: winner, action: "draw", amount: ask });
+        if (!winner) events.push({ action: "unsold", amount: ask });
+        await resolveAuctionBid(accept ? ask : 0, index, { ...original, highBid: winner ? ask : 0, highBidder: winner, events });
         return;
     }
-    const nextPrice = Math.max(1, ask - original.drop);
-    await saveAuctionLotUpdate(game, original, { ...original, ask: nextPrice, events: [...original.events, { action: "drop", amount: nextPrice }] });
+    const highestBalance = Math.max(game.remaining, ...Object.values(game.balances));
+    const floor = skipUnaffordable && ask > highestBalance ? Math.max(1, highestBalance) : 1;
+    const nextAsk = skipUnaffordable && ask > highestBalance ? floor : Math.max(1, ask - auctionDutchDrop(ask));
+    await saveAuctionLotUpdate(game, original, { ...original, ask: nextAsk, drop: auctionDutchDrop(nextAsk), events: [...original.events, { action: "drop", amount: nextAsk }] });
 }
 
 async function resolveAuctionBid(amount, expectedIndex, openLot = null, choiceIndex = null) {
@@ -4859,7 +5175,8 @@ async function resolveAuctionBid(amount, expectedIndex, openLot = null, choiceIn
         const currentBidders = new Map(getAuctionBidders().map((bidder) => [bidder.id, bidder]));
         const activeBidders = game.bidders.map((bidder) => currentBidders.get(bidder.id) || bidder), bidderIds = ["john", ...activeBidders.map((bidder) => bidder.id)];
         const ranked = getAuctionTradeValues().has(auctionPhotoKey(refs[0]));
-        const bids = openLot ? bidderIds.map((id) => ({ id, bid: Math.max(0, ...openLot.events.filter((event) => event.id === id && ["bid", "accept"].includes(event.action)).map((event) => event.amount)), explanation: id === "john" ? undefined : { ranked, ...openLot.explanations[id], minimum, available, seller: id === consignment?.sellerId } })) : [{ id: "john", bid: available && consignment?.sellerId !== "john" ? amount : 0 }, ...activeBidders.map((bidder) => { const explanation = {}; const bid = available && bidder.id !== consignment?.sellerId ? auctionBotBid(bidder, game, quality, bidderIds.filter((id) => id !== bidder.id), refs[0], explanation) : 0; return { id: bidder.id, bid: bid >= minimum ? bid : 0, explanation: { ...explanation, ranked, minimum, available, seller: bidder.id === consignment?.sellerId } }; })];
+        const marketValue = openLot ? undefined : auctionMarketValue({ ref: refs[0] }, getAuctionMarketData(game.serverId));
+        const bids = openLot ? bidderIds.map((id) => ({ id, bid: Math.max(0, ...openLot.events.filter((event) => event.id === id && ["bid", "accept"].includes(event.action)).map((event) => event.amount)), explanation: id === "john" ? undefined : { ranked, ...openLot.explanations[id], minimum, available, seller: id === consignment?.sellerId } })) : [{ id: "john", bid: available && consignment?.sellerId !== "john" ? amount : 0 }, ...activeBidders.map((bidder) => { const explanation = {}; const bid = available && bidder.id !== consignment?.sellerId ? auctionBotBid(bidder, game, quality, bidderIds.filter((id) => id !== bidder.id), refs[0], explanation, marketValue) : 0; return { id: bidder.id, bid: bid >= minimum ? bid : 0, explanation: { ...explanation, ranked, minimum, available, seller: bidder.id === consignment?.sellerId } }; })];
         const ordered = shuffledCopy(bids).sort((a, b) => b.bid - a.bid);
         const winner = available ? (openLot ? bids.find((bid) => bid.id === openLot.highBidder) : ordered[0].bid > 0 ? ordered[0] : null) : null;
         const price = !winner ? 0 : openLot ? openLot.highBid : format === "sealed" ? winner.bid : Math.min(winner.bid, Math.max(minimum, (ordered[1]?.bid || 0) + 1));
@@ -4890,11 +5207,20 @@ async function resolveAuctionBid(amount, expectedIndex, openLot = null, choiceIn
             const keys = new Set((winner ? wonRefs : refs).map(auctionPhotoKey));
             const held = before.filter((item) => item.serverId === game.serverId && keys.has(auctionPhotoKey(item.ref)));
             if (consignment ? !held.some((item) => item.ownerId === consignment.sellerId) : held.length) throw new Error("Photo ownership changed during this auction. End the auction and review the collection. No bid was charged.");
+            const hearts = (settings.auctionBlackHearts || []).map((heart) => {
+                if (heart.serverId !== game.serverId) return heart;
+                const balance = Number(balances[heart.bidderId]) || 0;
+                if (balance >= Number.MAX_SAFE_INTEGER) return heart;
+                balances[heart.bidderId] = balance + 1;
+                if (Object.hasOwn(nextBalances, heart.bidderId)) nextBalances[heart.bidderId] = balance + 1;
+                return { ...heart, liquidEarned: (heart.liquidEarned || 0) + 1 };
+            });
             const ownership = winner ? [...before.filter((entry) => !consignment || entry.serverId !== game.serverId || !wonKeys.has(auctionPhotoKey(entry.ref))), ...photoPrices.map((photo) => ({ ...photo, serverId: game.serverId, ownerId: winner.id, auctionId: game.auctionId, acquiredAt: result.createdAt, ...(consignment ? { acquiredVia: "consignment", previousOwnerId: consignment.sellerId } : {}), ...(format === "bundle" ? { acquiredVia: "bundle" } : {}) }))] : before;
             const milestones = auctionNewMilestones(game.serverId, before, ownership, result);
             if (milestones.length) result.milestones = milestones;
             const session = snapshotAuctionSession(game, { screen: "reveal", index: nextIndex, results: nextResults, remaining: balances.john, balances: nextBalances, bidders: nextBidders, dialogue: shownDialogue, openLot: null });
             const changes = { auctionHistory: [...(settings.auctionHistory || []), result], auctionOwnership: ownership, auctionBalances: { ...(settings.auctionBalances || {}), [game.serverId]: balances }, auctionSessions: { ...(settings.auctionSessions || {}), [game.serverId]: session }, auctionBidders: (settings.auctionBidders || []).map((bidder) => evolvedById.get(bidder.id) || bidder) };
+            if (hearts.length) changes.auctionBlackHearts = hearts;
             if (winner && consignment) { changes.auctionConsignments = (settings.auctionConsignments || []).filter((item) => item.serverId !== game.serverId || auctionPhotoKey(item.ref) !== auctionPhotoKey(ref)); changes.auctionTrades = invalidateAuctionTradesForRefs(game.serverId, [ref]); changes.auctionMarketProposals = invalidateAuctionMarketProposals(game.serverId, [ref]); }
             if (milestones.length) changes.auctionMilestones = [...(settings.auctionMilestones || []), ...milestones];
             return changes;
@@ -4956,28 +5282,49 @@ async function continueAuctionAfterReveal() {
     if (game.saving || game.screen !== "reveal" || !game.results.length) return;
     game.saving = true; renderMessages();
     try {
-        const sessions = { ...(state.structure.settings.auctionSessions || {}) }, finished = game.index >= game.sequence.length;
+        const finished = game.index >= game.sequence.length;
+        if (finished) {
+            await finishCompletedAuction(game);
+            return;
+        }
+        const sessions = { ...(state.structure.settings.auctionSessions || {}) };
         let dialogue = null, dialogueCount = game.dialogueCount || 0, lastDialogueRound = game.lastDialogueRound, nextLot = null;
-        if (finished) delete sessions[game.serverId];
-        else {
-            dialogue = nextAuctionDialogue(game, game.bidders, game.results[game.results.length - 1]);
-            if (dialogue) { dialogueCount += 1; lastDialogueRound = game.index; }
-            if (["open", "dutch"].includes(game.biddingMode)) nextLot = createOpenAuctionLot(game);
-            sessions[game.serverId] = snapshotAuctionSession(game, { screen: "play", dialogue, dialogueCount, lastDialogueRound, openLot: nextLot });
-        }
-        const changes = { auctionSessions: sessions };
-        if (finished) changes.auctionSeasonCompletions = recordAuctionSeasonCompletion(game);
-        if (finished && game.serverId === getActiveServer()?.id) {
-            try { const existing = state.structure.settings.auctionTrades || []; changes.auctionTrades = [...existing, ...suggestedAuctionTrades(state.structure.settings.auctionOwnership || [], existing, game.serverId)]; }
-            catch (error) { console.warn("Could not prepare suggested trades:", error); }
-            try { const proposals = [...(state.structure.settings.auctionMarketProposals || [])], values = getAuctionTradeValues(); for (const bidder of getAuctionBidders()) if (Math.random() < .3) { const offer = proposeAuctionMarketSale(bidder, state.structure.settings.auctionOwnership || [], proposals, game.serverId, values); if (offer) proposals.push(offer); } changes.auctionMarketProposals = proposals; }
-            catch (error) { console.warn("Could not prepare market-sale proposals:", error); }
-        }
-        await saveAuctionChanges(changes);
-        game.screen = finished ? "results" : "play"; game.dialogue = dialogue; game.dialogueCount = dialogueCount; game.lastDialogueRound = lastDialogueRound; game.openLot = nextLot;
+        dialogue = nextAuctionDialogue(game, game.bidders, game.results[game.results.length - 1]);
+        if (dialogue) { dialogueCount += 1; lastDialogueRound = game.index; }
+        if (["open", "dutch"].includes(game.biddingMode)) nextLot = createOpenAuctionLot(game);
+        sessions[game.serverId] = snapshotAuctionSession(game, { screen: "play", dialogue, dialogueCount, lastDialogueRound, openLot: nextLot });
+        await saveAuctionChanges({ auctionSessions: sessions });
+        game.screen = "play"; game.dialogue = dialogue; game.dialogueCount = dialogueCount; game.lastDialogueRound = lastDialogueRound; game.openLot = nextLot;
         renderChannels();
     } catch (error) { console.error("Could not continue auction:", error); alert("Could not save the next step. The completed sale is saved, and you can try again."); }
     finally { game.saving = false; if (state.activeView.type === "blindAuction") { renderMessages(); revealAuctionStage(); } }
+}
+
+async function finishCompletedAuction(game) {
+    const { serverId, auctionId } = game;
+    await ensureAuctionPhotoRefsLoaded([...getAuctionOwnership(serverId), ...getAuctionBlackHearts(serverId)].map((item) => item.ref));
+    await saveAuctionChanges(() => {
+        const settings = state.structure.settings, sessions = { ...(settings.auctionSessions || {}) };
+        if (sessions[serverId]?.auctionId !== auctionId) throw new Error("This auction session has changed. Reopen it to continue.");
+        delete sessions[serverId];
+        if ((settings.auctionSeasonCompletions || []).some((entry) => entry.serverId === serverId && entry.auctionId === auctionId)) return { auctionSessions: sessions };
+        const changes = { auctionSessions: sessions, ...prepareAuctionBlackHearts(game) };
+        const balances = changes.auctionBalances[serverId];
+        const finalGame = { ...game, remaining: balances.john ?? game.remaining, balances: Object.fromEntries(game.bidders.map(({ id }) => [id, balances[id] ?? game.balances[id]])) };
+        changes.auctionSeasonCompletions = recordAuctionSeasonCompletion(finalGame);
+        if (serverId === getActiveServer()?.id) {
+            try { const existing = changes.auctionTrades || settings.auctionTrades || []; changes.auctionTrades = [...existing, ...suggestedAuctionTrades(changes.auctionOwnership, existing, serverId)]; }
+            catch (error) { console.warn("Could not prepare suggested trades:", error); }
+            try { const proposals = [...(changes.auctionMarketProposals || settings.auctionMarketProposals || [])], values = getAuctionTradeValues(); for (const bidder of getAuctionBidders()) if (Math.random() < .3) { const offer = proposeAuctionMarketSale(bidder, changes.auctionOwnership, proposals, serverId, values); if (offer) proposals.push(offer); } changes.auctionMarketProposals = proposals; }
+            catch (error) { console.warn("Could not prepare market-sale proposals:", error); }
+        }
+        return changes;
+    });
+    const balances = getAuctionBalances(serverId);
+    game.remaining = balances.john ?? game.remaining;
+    game.balances = Object.fromEntries(game.bidders.map(({ id }) => [id, balances[id] ?? game.balances[id]]));
+    game.openLot = null; game.screen = "results";
+    renderChannels();
 }
 
 function recordAuctionSeasonCompletion(game) {
@@ -5556,7 +5903,7 @@ function getAuctionPhotoHistory(ref) {
     const settings = state.structure.settings, key = auctionPhotoKey(ref), events = [];
     const names = new Map([...(settings.auctionBidders || []), ...(settings.auctionArchivedBidders || []).map((item) => item.bidder).filter(Boolean)].map(({ id, name }) => [id, name]));
     names.set("john", "John");
-    const name = (id) => names.get(id) || "Former bidder";
+    const name = (id) => id === AUCTION_HEART_ESCROW ? "Black Heart escrow" : names.get(id) || "Former bidder";
     const matches = (candidate) => candidate && auctionPhotoKey(candidate) === key;
     (settings.auctionHistory || []).filter((item) => (item.lotRefs || [item.ref]).some(matches)).forEach((item) => {
         const purchase = auctionResultPhotos(item).find((photo) => matches(photo.ref));
@@ -5570,7 +5917,11 @@ function getAuctionPhotoHistory(ref) {
         const giving = auctionTradeRefs(item, "give").some(matches);
         events.push({ date: item.resolvedAt || item.createdAt, text: `${name(giving ? item.fromOwnerId : item.toOwnerId)} traded it to ${name(giving ? item.toOwnerId : item.fromOwnerId)}.` });
     });
-    (settings.auctionOwnershipEvents || []).filter((item) => matches(item.ref)).forEach((item) => events.push({ date: item.createdAt, text: item.type === "market-sale" ? `${name(item.fromOwnerId)} sold it to the market for $${Number(item.price) || 0}.` : item.type === "release" ? `Admin released it from ${name(item.fromOwnerId)} for re-auction.` : `Admin transferred it from ${name(item.fromOwnerId)} to ${name(item.toOwnerId)}.` }));
+    (settings.auctionOwnershipEvents || []).filter((item) => matches(item.ref)).forEach((item) => events.push({ date: item.createdAt, text: item.type === "heart-escrow" ? `${name(item.fromOwnerId)} put it into Black Heart escrow.` : item.type === "heart-claim" ? "John claimed it from a Black Heart exchange." : item.type === "market-sale" ? `${name(item.fromOwnerId)} sold it to the market for $${Number(item.price) || 0}.` : item.type === "release" ? `Admin released it from ${name(item.fromOwnerId)} for re-auction.` : `Admin transferred it from ${name(item.fromOwnerId)} to ${name(item.toOwnerId)}.` }));
+    (settings.auctionBlackHearts || []).filter((heart) => matches(heart.ref)).forEach((heart) => {
+        events.push({ date: heart.createdAt, text: `${heart.bidderName || name(heart.bidderId)} bought a Black Heart for this photo.` });
+        if (heart.resolvedAt) events.push({ date: heart.resolvedAt, text: "John resolved the Black Heart and claimed the held payment." });
+    });
     return events.sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
 }
 
@@ -5584,7 +5935,7 @@ function openAuctionPhotoHistory(ref) {
     if (typeof getMessageLocation === "function") void getMessageLocation(ref.messageId, ref.channelId).then((location) => { if (location?.channelId) setSource(location.channelId); }).catch((error) => console.warn("Could not resolve the photo history source:", error));
     const records = state.structure.settings.auctionOwnership || [];
     const held = records.filter((item) => auctionPhotoKey(item.ref) === auctionPhotoKey(ref));
-    owner.textContent = held.length ? `Current owner: ${held.map((item) => item.ownerId === "john" ? "John" : (state.structure.settings.auctionBidders || []).find((bidder) => bidder.id === item.ownerId && bidder.serverId === item.serverId)?.name || "Former bidder").join(", ")}` : "Currently unowned";
+    owner.textContent = held.length ? `Current owner: ${held.map((item) => item.ownerId === "john" ? "John" : item.ownerId === AUCTION_HEART_ESCROW ? "Black Heart escrow" : (state.structure.settings.auctionBidders || []).find((bidder) => bidder.id === item.ownerId && bidder.serverId === item.serverId)?.name || "Former bidder").join(", ")}` : "Currently unowned";
     const list = document.createElement("div"), close = document.createElement("button"); close.type = "button"; close.textContent = "Close"; let shown = 0;
     const more = document.createElement("button"); more.textContent = "Show 20 more"; const load = () => { events.slice(shown, shown + 20).forEach((item) => { const line = document.createElement("p"); line.textContent = `${item.date ? new Date(item.date).toLocaleString() : "Date unavailable"} · ${item.text}`; list.appendChild(line); }); shown += 20; more.hidden = shown >= events.length; }; more.addEventListener("click", load);
     load();
@@ -5711,7 +6062,7 @@ function renderAuctionTradeInbox(ownerId) {
 }
 
 function createAuctionRosterCard(item, ownerId, favoriteKeys, marketData) {
-    const card = auctionImageCard(item.ref, item.acquiredVia === "trade" ? "Acquired in a trade" : item.acquiredVia === "admin" ? "Transferred by admin" : item.acquiredVia === "bundle" ? `Bundle price share $${item.price}` : `Won for $${item.price}`);
+    const card = auctionImageCard(item.ref, item.acquiredVia === "trade" ? "Acquired in a trade" : item.acquiredVia === "admin" ? "Transferred by admin" : item.acquiredVia === "black-heart" ? "Claimed from a Black Heart" : item.acquiredVia === "bundle" ? `Bundle price share $${item.price}` : `Won for $${item.price}`);
     const estimate = auctionMarketValue(item, marketData), value = document.createElement("small");
     value.textContent = `Market value: $${estimate.toLocaleString()}`; card.appendChild(value);
     const bidder = getAuctionBidders().find((entry) => entry.id === ownerId);
@@ -6029,17 +6380,22 @@ function renderAuctionLotPhotos(refs, captions) {
 }
 
 function renderDutchAuctionControls(game, controls, available) {
-    const { ask, drop } = game.openLot, index = game.index;
+    const { ask } = game.openLot, index = game.index;
     const price = document.createElement("p"); price.className = "auctionDutchPrice"; price.setAttribute("role", "status");
     price.textContent = `Asking price $${ask.toLocaleString()}`;
     const accept = document.createElement("button"); accept.type = "button"; accept.className = "adventurePrimary";
-    accept.textContent = `Buy for $${ask.toLocaleString()}`; accept.disabled = game.saving || !available || ask > game.remaining;
+    accept.textContent = `Bid at $${ask.toLocaleString()}`; accept.disabled = game.saving || !available || ask > game.remaining;
     accept.addEventListener("click", () => advanceDutchAuction(true, index, ask));
     const wait = document.createElement("button"); wait.type = "button"; wait.disabled = game.saving;
-    wait.textContent = !available ? "Skip unavailable lot" : ask === 1 ? "Pass at $1" : `Wait for $${Math.max(1, ask - drop).toLocaleString()}`;
+    wait.textContent = !available ? "Skip unavailable lot" : ask === 1 ? "Pass at $1" : `Wait for $${Math.max(1, ask - auctionDutchDrop(ask)).toLocaleString()}`;
     wait.addEventListener("click", () => advanceDutchAuction(false, index, ask));
-    const help = document.createElement("small"); help.textContent = "The other bidders have a chance to buy at the current price before it drops.";
-    controls.append(price, accept, wait, help);
+    controls.append(price, accept, wait);
+    if (available && ask > Math.max(1, game.remaining, ...Object.values(game.balances))) {
+        const skip = document.createElement("button"); skip.type = "button"; skip.textContent = "Skip to an affordable price"; skip.disabled = game.saving;
+        skip.addEventListener("click", () => advanceDutchAuction(false, index, ask, true)); controls.appendChild(skip);
+    }
+    const help = document.createElement("small"); help.textContent = "Everyone decides at the current price. A random draw breaks ties before the price drops.";
+    controls.appendChild(help);
 }
 
 async function prepareAuctionPreview(desired, aiCount, serverId, consignmentMode = false, participantOptions = null, formatOptions = null) {
@@ -6249,6 +6605,10 @@ function renderBlindAuction() {
         intro.innerHTML = `<p class="auctionEyebrow">${result.secondChance ? "SECOND-CHANCE SALE" : "TAKE YOUR TIME"}</p><h3>${result.lotRefs ? "Lot" : "Photo"} ${result.secondChance ? game.index - game.secondChanceStart : game.index} of ${result.secondChance ? game.sequence.length - game.secondChanceStart : game.sequence.length} · result</h3>`;
         const outcome = document.createElement("p"); outcome.className = "auctionRevealOutcome";
         outcome.textContent = result.ownerId ? `${getAuctionOwnerName(result.ownerId)} ${result.format === "choice" ? "picked one photo" : result.format === "bundle" ? "won both photos" : "won this photo"} for $${result.price}.${result.sellerId ? ` ${getAuctionOwnerName(result.sellerId)} received $${result.sellerProceeds} after a $${result.consignmentFee} fee.` : ""}` : result.sellerId ? `No qualifying bids. ${getAuctionOwnerName(result.sellerId)} keeps the photo.` : "This lot went unsold.";
+        if (result.bidEvents?.some((event) => event.action === "draw")) {
+            const entered = result.bidEvents.filter((event) => event.action === "accept").map((event) => getAuctionOwnerName(event.id));
+            outcome.textContent += ` ${entered.join(", ")} accepted the same price. ${getAuctionOwnerName(result.ownerId)} won the tie draw.`;
+        }
         const wait = document.createElement("p"); wait.textContent = "The auction is paused here. Continue whenever you are ready."; intro.append(outcome, wait);
         (result.milestones || []).forEach((milestone) => { const award = document.createElement("p"); award.className = "auctionMilestoneNotice"; award.textContent = `✦ ${getAuctionOwnerName(milestone.bidderId)}: ${auctionMilestoneTitle(milestone)} · “${milestone.reaction}”`; intro.appendChild(award); });
         if (result.lotRefs) {
@@ -6272,7 +6632,7 @@ function renderBlindAuction() {
             if (bid.id === "john") copy.textContent = "Your own bid.";
             else if (x?.seller) copy.textContent = "The seller cannot bid on her own consignment.";
             else if (!x || !Number.isFinite(x.calculated)) copy.textContent = x?.available === false ? "The photo was unavailable." : "Bid details are available for rounds played after this update.";
-            else { const reasons = [x.blur ? `uncertain estimate through blur ${Math.round(x.quality * 100)}/100` : x.ranked ? `This or That ranking ${Math.round(x.quality * 100)}/100` : "no This or That ranking yet (neutral estimate)", `${x.strategy} strategy`, `budget $${x.remaining} across ${x.roundsLeft} remaining photos`, `random variation ${Math.round(x.noise * 100)}%`]; if (x.competitive && x.competitive !== 1) reasons.push(`competitiveness ×${x.competitive.toFixed(2)}`); if (x.taste !== 1) reasons.push(`taste and goal multiplier ×${x.taste.toFixed(2)}`); if (x.goal) reasons.push("matches a collection goal"); if (x.rivalry > 0) reasons.push(`rivalry +${Math.round(x.rivalry * 100)}%`); if (x.mood) reasons.push(`${x.mood} mood`); if (x.wish) reasons.push(`${x.wish === "revealed" ? "revealed wishlist" : "strong personal interest"} +${Math.round(((x.wishBoost || 1.18) - 1) * 100)}%`); if (!x.remaining) reasons.push("out of funds"); else if (x.passed) reasons.push("skipped this lot from the start"); if (x.allIn) reasons.push("willing to bid their entire balance"); else if (x.jump) reasons.push("willing to make a jump bid"); if (x.reserve) reasons.push(`$${x.reserve} reserved for later`); if (bid.bid === 0 && x.calculated > 0 && x.calculated < x.minimum) reasons.push(`below the $${x.minimum} minimum`); copy.textContent = reasons.join(" · ") + "."; }
+            else { const reasons = [x.blur ? `uncertain estimate through blur ${Math.round(x.quality * 100)}/100` : x.ranked ? `This or That ranking ${Math.round(x.quality * 100)}/100` : "no This or That ranking yet (neutral estimate)", `${x.strategy} strategy`, `budget $${x.remaining} across ${x.roundsLeft} remaining photos`, `random variation ${Math.round(x.noise * 100)}%`]; if (x.competitive && x.competitive !== 1) reasons.push(`competitiveness ×${x.competitive.toFixed(2)}`); if (x.marketFactor && x.marketFactor !== 1) reasons.push(`market value ×${x.marketFactor.toFixed(2)}`); if (x.taste !== 1) reasons.push(`taste and goal multiplier ×${x.taste.toFixed(2)}`); if (x.goal) reasons.push("matches a collection goal"); if (x.rivalry > 0) reasons.push(`rivalry +${Math.round(x.rivalry * 100)}%`); if (x.mood) reasons.push(`${x.mood} mood`); if (x.wish) reasons.push(`${x.wish === "revealed" ? "revealed wishlist" : "strong personal interest"} +${Math.round(((x.wishBoost || 1.18) - 1) * 100)}%`); if (!x.remaining) reasons.push("out of funds"); else if (x.passed) reasons.push("skipped this lot from the start"); if (x.allIn) reasons.push("willing to bid their entire balance"); else if (x.jump) reasons.push("willing to make a jump bid"); if (x.reserve) reasons.push(`$${x.reserve} reserved for later`); if (bid.bid === 0 && x.calculated > 0 && x.calculated < x.minimum) reasons.push(`below the $${x.minimum} minimum`); copy.textContent = reasons.join(" · ") + "."; }
             row.appendChild(copy); details.appendChild(row);
         }); page.appendChild(details);
         if (Array.isArray(result.bidEvents)) { const trace = document.createElement("details"), label = document.createElement("summary"); label.textContent = result.format === "dutch" ? "Price history" : "Bidding sequence"; trace.appendChild(label); result.bidEvents.forEach((event) => { const row = document.createElement("p");
@@ -6280,6 +6640,7 @@ function renderBlindAuction() {
             else if (event.action === "drop") row.textContent = `Price dropped to $${event.amount}.`;
             else if (event.action === "unsold") row.textContent = "The lot went unsold.";
             else if (event.action === "accept") row.textContent = `${getAuctionOwnerName(event.id)} accepted $${event.amount}.`;
+            else if (event.action === "draw") row.textContent = `${getAuctionOwnerName(event.id)} won the tie draw at $${event.amount}.`;
             else row.textContent = event.action === "bid" ? `${getAuctionOwnerName(event.id)} bid $${event.amount}.` : `${getAuctionOwnerName(event.id)} passed.`;
             trace.appendChild(row);
         }); page.appendChild(trace); }
@@ -6366,22 +6727,31 @@ function renderBlindAuction() {
             if (!confirm(secondChance ? "End the second-chance sale? Completed sales count toward this auction's results." : "End the auction? Completed sales remain saved.")) return;
             game.saving = true; renderMessages();
             try {
+                if (secondChance) {
+                    await finishCompletedAuction(game);
+                    return;
+                }
                 const sessions = { ...(state.structure.settings.auctionSessions || {}) }; delete sessions[game.serverId];
                 const changes = { auctionSessions: sessions };
-                if (secondChance) changes.auctionSeasonCompletions = recordAuctionSeasonCompletion(game);
                 try { const existing = state.structure.settings.auctionTrades || [], proposals = suggestedAuctionTrades(state.structure.settings.auctionOwnership || [], existing, game.serverId); if (proposals.length) changes.auctionTrades = [...existing, ...proposals]; }
                 catch (error) { console.warn("Could not prepare suggested trades:", error); }
                 await saveAuctionChanges(changes);
                 game.screen = "results";
             } catch (error) { console.error("Could not end auction:", error); alert("The auction could not be ended locally. Completed sales are saved, and the auction remains available."); }
-            game.saving = false; render();
+            finally { game.saving = false; render(); }
         }); page.append(figure, controls, end);
     } else if (game.screen === "slideshow") {
         const show = game.slideshow, item = show?.items[show.index];
         if (item) { intro.textContent = `${show.index + 1} of ${show.items.length} · ${getAuctionOwnerName(item.ownerId)} · ${show.seconds} seconds · ${show.bpm} BPM`; const card = auctionImageCard(item.ref, "Tap the photo to expand"); card.classList.add("auctionSlideshowPhoto"); page.appendChild(card); }
         const stop = document.createElement("button"); stop.textContent = "Stop slideshow"; stop.addEventListener("click", () => { stopAuctionSlideshow(); renderMessages(); }); page.appendChild(stop);
     } else {
-        intro.innerHTML = `<h3>Auction results</h3><p>${game.results.length} rounds · John spent $${game.budget - game.remaining}. Completed sales, balances, and auction stats are saved locally.</p>`;
+        const johnSpent = game.results.reduce((total, lot) => total + (lot.ownerId === "john" ? lot.price : 0), 0);
+        intro.innerHTML = `<h3>Auction results</h3><p>${game.results.length} rounds · John spent $${johnSpent}. Completed sales, balances, and auction stats are saved locally.</p>`;
+        const hearts = getAuctionBlackHearts().filter((heart) => heart.auctionId === game.auctionId);
+        if (hearts.length) {
+            const link = document.createElement("button"); link.type = "button"; link.textContent = `Open #black-heart · ${hearts.length} new`;
+            link.addEventListener("click", () => openView("auctionBlackHeart", "black-heart")); intro.appendChild(link);
+        }
         [{ id: "john", name: "John" }, ...(game.bidders || [])].forEach((owner) => { const won = game.results.filter((item) => item.ownerId === owner.id).flatMap(auctionResultPhotos); const section = document.createElement("section"); section.className = "auctionRoster"; const heading = document.createElement("h4"); heading.textContent = `${getAuctionOwnerName(owner.id)} · ${won.length} won · $${owner.id === "john" ? game.remaining : game.balances[owner.id]} left`; section.appendChild(heading); if (owner.avatarRef) section.appendChild(auctionProfilePhoto(owner.avatarRef, owner.name)); const list = document.createElement("div"); list.className = "blindAuctionResults"; won.slice(0, game.visibleLimit || 10).forEach((item) => list.appendChild(auctionImageCard(item.ref, `$${item.price}`))); section.appendChild(list); if (won.length > (game.visibleLimit || 10)) { const more = document.createElement("button"); more.type = "button"; more.textContent = "Show more photos"; more.addEventListener("click", () => { game.visibleLimit = (game.visibleLimit || 10) + 10; renderMessages(); }); section.appendChild(more); } page.appendChild(section); });
         const slideshow = document.createElement("button"); slideshow.className = "adventurePrimary"; slideshow.textContent = "Play all sold photos"; slideshow.addEventListener("click", startAuctionSlideshow);
         const again = document.createElement("button"); again.textContent = "New auction"; again.addEventListener("click", () => { game.screen = "setup"; game.sequence = []; game.results = []; renderMessages(); }); page.append(slideshow, again);
