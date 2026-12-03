@@ -82,12 +82,16 @@ const UNLOCK_SESSION_KEY = "knowledgeDiscordUnlocked";
 const MAX_LOCAL_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_LOCAL_IMAGES_PER_SEND = 12;
 const IMAGE_DRAFT_WHEEL_SPIN_MS = 1800;
-const APP_BUILD_VERSION = "181";
+const APP_BUILD_VERSION = "184";
 const AUCTION_BLACK_HEART = "🖤";
+const AUCTION_BLACK_HEART_BASE_CENTS = 1200;
+const AUCTION_BLACK_HEART_CASH_PER_LOT = 1;
+const AUCTION_BLACK_HEART_LATE_SEASON = .8;
 const AUCTION_FLAMING_HEART = "❤️‍🔥";
+const AUCTION_FLAMING_HEART_MIN_ASSETS_CENTS = 375_000;
 const FLAMING_HEART_REACTION_CASH = 100;
 const AUCTION_HEART_ESCROW = "black-heart-escrow";
-const AUCTION_SEASON_TARGET_CENTS = 5_000_000;
+const AUCTION_SEASON_TARGET_CENTS = 3_000_000;
 const TOURNAMENT_SIZES = [4, 8, 16, 32, 64, 128, 256];
 
 function hasUnlockSession() {
@@ -4310,10 +4314,16 @@ let auctionFlamingPhotoIndex = { records: null, active: new Map(), marked: new S
 function getAuctionFlamingPhotoIndex() {
     const records = state.structure.settings.auctionFlamingHearts;
     if (auctionFlamingPhotoIndex.records !== records) {
-        const hearts = records || [];
+        const hearts = records || [], newestByBidder = new Map();
+        for (const heart of hearts) {
+            if (heart.seasonEndedAt) continue;
+            const key = JSON.stringify([heart.serverId, heart.bidderId]);
+            const current = newestByBidder.get(key);
+            if (!current || heart.createdAt >= current.createdAt) newestByBidder.set(key, heart);
+        }
         auctionFlamingPhotoIndex = {
             records,
-            active: new Map(hearts.filter((heart) => !heart.seasonEndedAt).map((heart) => [auctionPhotoKey(heart.ref), heart])),
+            active: new Map([...newestByBidder.values()].map((heart) => [auctionPhotoKey(heart.ref), heart])),
             marked: new Set(hearts.map((heart) => auctionPhotoKey(heart.ref)))
         };
     }
@@ -4345,7 +4355,9 @@ function migrateFlamingHeartOwnership(settings) {
 }
 
 function getAuctionFlamingHearts(serverId = getActiveServer()?.id, { includeArchived = false } = {}) {
-    return (state.structure.settings.auctionFlamingHearts || []).filter((heart) => heart.serverId === serverId && (includeArchived || !heart.seasonEndedAt));
+    const index = getAuctionFlamingPhotoIndex();
+    const hearts = includeArchived ? index.records || [] : [...index.active.values()];
+    return hearts.filter((heart) => heart.serverId === serverId);
 }
 function getFlamingHeartRewards(heart) {
     return (state.structure.settings.auctionFlamingRewards || []).filter((reward) => reward.serverId === heart.serverId && reward.heartId === heart.id);
@@ -4425,11 +4437,17 @@ function prepareAuctionFlamingHearts(game, gallery, balances, cardsByBidder, mar
     const settings = state.structure.settings, hearts = [...(settings.auctionFlamingHearts || [])], acquired = [], reset = new Set();
     if (!gallery.length) return { hearts, acquired, reset };
     const blocked = unavailableFlamingPhotoKeys({ inAuctions: true, previouslySold: true, finishedAuctionId: game.auctionId });
+    const designatedBidders = new Set();
+    for (const heart of hearts) {
+        if (heart.seasonEndedAt) continue;
+        blocked.add(auctionPhotoKey(heart.ref));
+        if (heart.serverId === game.serverId) designatedBidders.add(heart.bidderId);
+    }
     for (const bidder of getAuctionBidders(game.serverId)) {
-        if (!game.bidders.some((person) => person.id === bidder.id)) continue;
+        if (designatedBidders.has(bidder.id) || !game.bidders.some((person) => person.id === bidder.id)) continue;
         const cards = cardsByBidder.get(bidder.id) || [];
         const sacrificedCents = flamingHeartAssetCents(cards, balances[bidder.id], market);
-        if (sacrificedCents <= 500000 || Math.random() >= .08 + getAuctionPersonalitySliders(bidder).risk * .002) continue;
+        if (sacrificedCents <= AUCTION_FLAMING_HEART_MIN_ASSETS_CENTS || Math.random() >= .08 + getAuctionPersonalitySliders(bidder).risk * .002) continue;
         const top = sortFlamingHeartCandidates(gallery.filter(({ ref }) => !blocked.has(auctionPhotoKey(ref))), bidder).slice(0, 5);
         const target = shuffledCopy(top).sort((a, b) => b.taste - a.taste)[0];
         if (!target) continue;
@@ -4440,6 +4458,7 @@ function prepareAuctionFlamingHearts(game, gallery, balances, cardsByBidder, mar
         hearts.push(heart);
         acquired.push({ item: flamingHeartDesignationOwnership(heart), message: target.message });
         blocked.add(auctionPhotoKey(target.ref)); reset.add(bidder.id);
+        designatedBidders.add(bidder.id);
         balances[bidder.id] = 0;
         cards.forEach(({ ref }) => events.push({ serverId: game.serverId, type: "flaming-release", ref, fromOwnerId: bidder.id, createdAt: at }));
     }
@@ -4579,7 +4598,7 @@ async function openFlamingReward(reward) {
 function renderFlamingHeartChannel() {
     const page = document.createElement("section"), title = document.createElement("h3"), info = document.createElement("p");
     page.className = "blindAuction auctionExtraPage flamingHeartPage"; title.textContent = "#flaming-heart";
-    info.textContent = "A personality can give up a portfolio and balance worth more than $5,000 to claim an unowned photo and give it a Flaming Heart. Each reaction John adds pays both players $100. The personality picks first from the random photo pool.";
+    info.textContent = `A personality can give up a portfolio and balance worth more than ${auctionMoney(AUCTION_FLAMING_HEART_MIN_ASSETS_CENTS / 100)} to claim an unowned photo and give it a Flaming Heart. Each personality can have one active Flaming Heart per season. Each reaction John adds pays both players $100. The personality picks first from the random photo pool.`;
     page.append(title, info);
     const rewards = getPendingFlamingRewards(), hearts = getAuctionFlamingHearts(undefined, { includeArchived: true });
     rewards.forEach((reward) => {
@@ -4587,15 +4606,17 @@ function renderFlamingHeartChannel() {
         row.addEventListener("click", () => void openFlamingReward(reward)); page.appendChild(row);
     });
     if (!hearts.length) page.appendChild(emptyPanel("No Flaming Hearts in this server yet."));
-    [...hearts].sort((a, b) => Number(Boolean(a.seasonEndedAt)) - Number(Boolean(b.seasonEndedAt)) || Number(Boolean(a.resolvedAt)) - Number(Boolean(b.resolvedAt)) || b.createdAt.localeCompare(a.createdAt)).forEach((heart) => {
-        const status = heart.seasonEndedAt ? "Past season" : heart.resolvedAt ? "Resolved" : "Pending";
+    const activeIds = new Set(getAuctionFlamingHearts().map(({ id }) => id));
+    hearts.sort((a, b) => Number(activeIds.has(b.id)) - Number(activeIds.has(a.id)) || Number(Boolean(a.resolvedAt)) - Number(Boolean(b.resolvedAt)) || b.createdAt.localeCompare(a.createdAt)).forEach((heart) => {
+        const active = activeIds.has(heart.id);
+        const status = heart.seasonEndedAt ? "Past season" : !active ? "Inactive" : heart.resolvedAt ? "Resolved" : "Pending";
         const card = auctionImageCard(heart.ref, `${heart.bidderName} · ${status}`);
         const value = document.createElement("small"); value.textContent = `${auctionMoney(heart.sacrificedCents / 100)} sacrificed`; card.append(value, createAuctionSourceButton(heart.ref));
-        if (!heart.seasonEndedAt) {
+        if (active) {
             const react = document.createElement("button"); react.type = "button"; react.textContent = "React to photo";
             react.disabled = !findAttachment(heart.ref); react.addEventListener("click", () => addReaction(heart.ref.messageId, heart.ref.channelId, heart.ref.attachmentId)); card.appendChild(react);
         }
-        if (!heart.seasonEndedAt && !heart.resolvedAt) {
+        if (active && !heart.resolvedAt) {
             const resolve = document.createElement("button"); resolve.type = "button"; resolve.textContent = "Mark resolved";
             resolve.addEventListener("click", async () => {
                 resolve.disabled = true;
@@ -4781,16 +4802,20 @@ function auctionBlackHeartGrowth(target, cards, reactionIndex) {
         const reactions = reactionIndex.get(otherKey);
         if (card.ref.channelId === target.channelId) return cents + (reactions?.size ? 500 : 200);
         return cents + (reactions && [...reactions].some((emoji) => match.has(emoji)) ? 300 : 0);
-    }, 690);
+    }, AUCTION_BLACK_HEART_BASE_CENTS);
 }
 
-function chooseAuctionBlackHeart(bidder, cards, ownerBalance, cost, market, reactionIndex) {
+function chooseAuctionBlackHeart(bidder, cards, ownerBalance, cost, market, reactionIndex, seasonProgress, settledLots) {
     const available = cards.filter(({ ref }) => {
         const attachment = findAttachment(ref), channel = getChannelById(ref.channelId);
         return attachment && shouldShowAttachment(attachment) && channel && !channel.hidden && !getChannelCategory(ref.channelId)?.hidden && !market.hearts.has(auctionPhotoKey(ref));
     });
     if (!available.length) return null;
     const risk = getAuctionPersonalitySliders(bidder).risk / 100;
+    const earlyWindow = 1 + Math.max(0, .5 - seasonProgress);
+    const lateWindow = Math.min(1, (1 - seasonProgress) / (1 - AUCTION_BLACK_HEART_LATE_SEASON));
+    const paybackAuctions = Math.max(1, (7 + 9 * risk) * earlyWindow * lateWindow);
+    const cashPerAuctionCents = settledLots * AUCTION_BLACK_HEART_CASH_PER_LOT * 100;
     const ranked = available.map((item) => ({ item, key: auctionPhotoKey(item.ref), value: auctionMarketValue(item, market), taste: auctionTasteMultiplier(bidder, item.ref) }));
     if (ownerBalance < cost && ranked.reduce((sum, card) => sum + card.value, 0) < cost) return null;
     const targets = ranked.map((target) => ({ ...target, growth: auctionBlackHeartGrowth(target.item.ref, cards, reactionIndex) }));
@@ -4809,7 +4834,9 @@ function chooseAuctionBlackHeart(bidder, cards, ownerBalance, cost, market, reac
         const cash = ownerBalance >= cost && (!canPayCards || ownerBalance >= cost * 1.5 || Math.random() < (bidder.personality?.moneyStyle === "saver" ? .28 : .65));
         const surrendered = new Set(cash ? [] : basket.map((card) => card.key));
         const retained = cards.filter((card) => !surrendered.has(auctionPhotoKey(card.ref)));
-        const payoff = auctionBlackHeartGrowth(target.item.ref, retained, reactionIndex) * (7 + 9 * risk) / costCents;
+        const recurringCents = auctionBlackHeartGrowth(target.item.ref, retained, reactionIndex) + cashPerAuctionCents;
+        const payoff = recurringCents * paybackAuctions / (cash ? costCents : paidCents);
+        if (seasonProgress >= AUCTION_BLACK_HEART_LATE_SEASON && payoff < 1) continue;
         const chance = Math.min(.85, .08 + .17 * risk + payoff * .35 * target.taste);
         if (Math.random() >= chance) return null;
         return { ref: target.item.ref, payment: cash ? { type: "cash", amount: cost } : { type: "photos", refs: basket.map(({ item }) => item.ref), assessedCents: paidCents } };
@@ -4839,16 +4866,19 @@ function prepareAuctionBlackHearts(game, flamingGallery = [], flamingAudio = [])
     });
     const held = new Set(), marked = [], events = [], at = new Date().toISOString();
     // A player who reached the target closes the season before any new heart purchase.
-    const reachedTarget = Boolean(getAuctionSeasonLeader(serverId, ownership, balances, market));
+    let frontRunner = getAuctionSeasonFrontRunner(serverId, ownership, balances, market);
+    const reachedTarget = frontRunner.assetCents >= AUCTION_SEASON_TARGET_CENTS;
     const flaming = prepareAuctionFlamingHearts(game, reachedTarget ? [] : flamingGallery, balances, cardsByBidder, market, events, at, flamingAudio);
     if (flaming.acquired.length) {
         ownership = [...ownership.filter((item) => item.serverId !== serverId || !flaming.reset.has(item.ownerId)), ...flaming.acquired.map(({ item }) => item)];
         market.flamingPhotoKeys = new Set(flaming.hearts.map(({ ref }) => auctionPhotoKey(ref)));
+        frontRunner = getAuctionSeasonFrontRunner(serverId, ownership, balances, market);
     }
+    const seasonProgress = frontRunner.assetCents / AUCTION_SEASON_TARGET_CENTS;
     const bidders = getAuctionBidders(serverId), participants = new Set(game.bidders.map((bidder) => bidder.id));
     shuffledCopy(bidders.filter((bidder) => !reachedTarget && participants.has(bidder.id) && !flaming.reset.has(bidder.id))).forEach((bidder) => {
         const cost = auctionBlackHeartCost(hearts.length);
-        const choice = chooseAuctionBlackHeart(bidder, cardsByBidder.get(bidder.id) || [], balances[bidder.id] || 0, cost, market, reactionIndex);
+        const choice = chooseAuctionBlackHeart(bidder, cardsByBidder.get(bidder.id) || [], balances[bidder.id] || 0, cost, market, reactionIndex, seasonProgress, game.results.length);
         if (!choice) return;
         const sliders = getAuctionPersonalitySliders(bidder);
         const bpm = Math.round(55 + sliders.competitive * .55 + sliders.risk * .4 + Math.random() * 12);
@@ -4985,7 +5015,8 @@ function renderAuctionBlackHeartGuide() {
     page.appendChild(title);
     const rules = [
         ["Buying a Black Heart", "After a completed auction, a personality can mark a photo she owns. The first Black Heart in a season costs $400. Each additional Black Heart costs $200 more. She pays entirely in cash or entirely in other photos appraised at the price or higher."],
-        ["Cash and market value", "Each settled lot adds $1 in spendable cash to the buyer’s balance. At the end of a completed auction, the marked photo gains $6.90 in market value, plus bonuses for other photos in the buyer’s portfolio."],
+        ["Cash and market value", `Each settled lot adds ${auctionMoney(AUCTION_BLACK_HEART_CASH_PER_LOT)} in spendable cash to the buyer’s balance. At the end of a completed auction, the marked photo gains ${auctionMoney(AUCTION_BLACK_HEART_BASE_CENTS / 100)} in market value, plus bonuses for other photos in the buyer’s portfolio.`],
+        ["When personalities buy", `Personalities favor buying early, when the heart has longer to pay for itself. Once the season leader reaches ${auctionMoney(AUCTION_SEASON_TARGET_CENTS * AUCTION_BLACK_HEART_LATE_SEASON / 100)}, buyers look for a heart that can earn back its cost before the ${auctionMoney(AUCTION_SEASON_TARGET_CENTS / 100)} season finish.`],
         ["Matching photos", "$5 for each other photo from the same source channel that has a reaction, $3 for each photo in another channel that shares a reaction with the marked photo, and $2 for each other photo from the same channel that has no reactions."],
         ["John’s claim", "The payment is held for John in #black-heart. Open a pending photo to see it at the personality’s chosen BPM, then mark it resolved to collect the held cash or photos. The heart already earns benefits while pending."],
         ["Season reset", "The 🖤 reaction and emoji collection entry remain. The finished season’s heart stops earning new bonuses. Any payment already held for John stays claimable."]
@@ -5169,7 +5200,7 @@ function auctionTradeBotAccepts(bidder, givenRef, receivedRef, values, noise = t
         const key = auctionPhotoKey(ref);
         const holding = (1 + Math.max(0, taste(ref) - 1) * ((attachment - 50) / 100)) * (favorites.has(key) ? 1.1 + attachment / 500 : 1);
         const heart = market.hearts.get(key);
-        const recurringValue = heart?.bidderId === bidder.id ? 200 + 8 * Math.max(6.9, (heart.lastGrowthCents || 0) / 100) : 0;
+        const recurringValue = heart?.bidderId === bidder.id ? 200 + 8 * Math.max(AUCTION_BLACK_HEART_BASE_CENTS, heart.lastGrowthCents || 0) / 100 : 0;
         return sum + value(ref) * preference(ref) * taste(ref) * holding + recurringValue;
     }, 0);
     const receiveValue = received.reduce((sum, ref) => sum + value(ref) * preference(ref) * taste(ref), 0);
@@ -5741,26 +5772,35 @@ async function advanceOpenAuctionTurn(amount, expectedIndex, expectedTurn, fastF
     await saveAuctionLotUpdate(game, original, next.lot);
 }
 
-async function advanceDutchAuction(accept, index, expectedPrice, skipUnaffordable = false) {
+async function advanceDutchAuction(action, index, expectedPrice) {
     const game = state.blindAuction, original = game.openLot;
     if (game.saving || game.screen !== "play" || game.biddingMode !== "dutch" || game.index !== index || original?.ask !== expectedPrice) return;
-    const available = canBidOnAuctionLot(game), { ask } = original;
-    if (accept && (!available || ask > game.remaining)) return;
-    const bidders = available ? original.order.filter((id) => id === "john" ? accept : Math.min(original.caps[id], game.balances[id]) >= ask) : [];
-    // A saved lot reuses the same draw if its settlement has to be retried.
-    const draw = [...`${game.auctionId}:${index}:${ask}`].reduce((hash, char) => (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0, 17);
-    const winner = bidders.length ? bidders[draw % bidders.length] : null;
-    if (winner || !available || ask === 1) {
-        const events = [...original.events, ...bidders.map((id) => ({ id, action: "accept", amount: ask }))];
-        if (bidders.length > 1) events.push({ id: winner, action: "draw", amount: ask });
-        if (!winner) events.push({ action: "unsold", amount: ask });
-        await resolveAuctionBid(accept ? ask : 0, index, { ...original, highBid: winner ? ask : 0, highBidder: winner, events });
-        return;
-    }
-    const highestBalance = Math.max(game.remaining, ...Object.values(game.balances));
-    const floor = skipUnaffordable && ask > highestBalance ? Math.max(1, highestBalance) : 1;
-    const nextAsk = skipUnaffordable && ask > highestBalance ? floor : Math.max(1, ask - auctionDutchDrop(ask));
-    await saveAuctionLotUpdate(game, original, { ...original, ask: nextAsk, drop: auctionDutchDrop(nextAsk), events: [...original.events, { action: "drop", amount: nextAsk }] });
+
+    const available = canBidOnAuctionLot(game);
+    const bidding = action === "bid", skip = action === "affordable", pass = action === "pass";
+    if (bidding && (!available || original.ask > game.remaining)) return;
+    if (skip && (!available || game.remaining < 1 || original.ask <= game.remaining)) return;
+
+    const events = [...original.events];
+    if (pass && available) events.push({ id: "john", action: "pass", amount: 0 });
+    let ask = original.ask;
+    do {
+        const bidders = available ? original.order.filter((id) => id === "john" ? bidding : Math.min(original.caps[id], game.balances[id]) >= ask) : [];
+        if (bidders.length || !available || ask === 1) {
+            // Use the same draw when a saved lot is retried at the same price.
+            const draw = [...`${game.auctionId}:${index}:${ask}`].reduce((hash, char) => (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0, 17);
+            const winner = bidders.length ? bidders[draw % bidders.length] : null;
+            events.push(...bidders.map((id) => ({ id, action: "accept", amount: ask })));
+            if (bidders.length > 1) events.push({ id: winner, action: "draw", amount: ask });
+            if (!winner) events.push({ action: "unsold", amount: ask });
+            await resolveAuctionBid(bidding ? ask : 0, index, { ...original, highBid: winner ? ask : 0, highBidder: winner, events });
+            return;
+        }
+        ask = Math.max(1, ask - auctionDutchDrop(ask));
+        events.push({ action: "drop", amount: ask });
+    } while (pass || (skip && ask > game.remaining));
+
+    await saveAuctionLotUpdate(game, original, { ...original, ask, drop: auctionDutchDrop(ask), events });
 }
 
 async function resolveAuctionBid(amount, expectedIndex, openLot = null, choiceIndex = null) {
@@ -5815,10 +5855,11 @@ async function resolveAuctionBid(amount, expectedIndex, openLot = null, choiceIn
             const hearts = (settings.auctionBlackHearts || []).map((heart) => {
                 if (heart.serverId !== game.serverId || heart.seasonEndedAt) return heart;
                 const balance = Number(balances[heart.bidderId]) || 0;
-                if (balance >= Number.MAX_SAFE_INTEGER) return heart;
-                balances[heart.bidderId] = balance + 1;
-                if (Object.hasOwn(nextBalances, heart.bidderId)) nextBalances[heart.bidderId] = balance + 1;
-                return { ...heart, liquidEarned: (heart.liquidEarned || 0) + 1 };
+                if (balance > Number.MAX_SAFE_INTEGER - AUCTION_BLACK_HEART_CASH_PER_LOT) return heart;
+                const updatedBalance = balance + AUCTION_BLACK_HEART_CASH_PER_LOT;
+                balances[heart.bidderId] = updatedBalance;
+                if (Object.hasOwn(nextBalances, heart.bidderId)) nextBalances[heart.bidderId] = updatedBalance;
+                return { ...heart, liquidEarned: (heart.liquidEarned || 0) + AUCTION_BLACK_HEART_CASH_PER_LOT };
             });
             const ownership = winner ? [...before.filter((entry) => !consignment || entry.serverId !== game.serverId || !wonKeys.has(auctionPhotoKey(entry.ref))), ...photoPrices.map((photo) => ({ ...photo, serverId: game.serverId, ownerId: winner.id, auctionId: game.auctionId, acquiredAt: result.createdAt, ...(consignment ? { acquiredVia: "consignment", previousOwnerId: consignment.sellerId } : {}), ...(format === "bundle" ? { acquiredVia: "bundle" } : {}) }))] : before;
             const milestones = auctionNewMilestones(game.serverId, before, ownership, result);
@@ -5919,7 +5960,7 @@ function getAuctionSeasonNumber(serverId) {
     return 1 + getAuctionSeasonArchives(serverId).reduce((last, archive) => Math.max(last, archive.number), 0);
 }
 
-function getAuctionSeasonLeader(serverId, ownership = getAuctionOwnership(serverId), balances = getAuctionBalances(serverId), market = getAuctionMarketData(serverId)) {
+function getAuctionSeasonFrontRunner(serverId, ownership, balances, market) {
     const totals = new Map();
     const owners = new Set(["john", ...getAuctionBidders(serverId).map(({ id }) => id)]);
     for (const id of owners) totals.set(id, (Number(balances[id]) || 0) * 100);
@@ -5928,11 +5969,16 @@ function getAuctionSeasonLeader(serverId, ownership = getAuctionOwnership(server
             totals.set(item.ownerId, totals.get(item.ownerId) + Math.round(auctionMarketValue(item, market) * 100));
         }
     }
-    let leader = null;
+    let leader = { id: "john", assetCents: totals.get("john") };
     for (const [id, assetCents] of totals) {
-        if (assetCents >= AUCTION_SEASON_TARGET_CENTS && (!leader || assetCents > leader.assetCents)) leader = { id, assetCents };
+        if (assetCents > leader.assetCents) leader = { id, assetCents };
     }
     return leader;
+}
+
+function getAuctionSeasonLeader(serverId, ownership = getAuctionOwnership(serverId), balances = getAuctionBalances(serverId), market = getAuctionMarketData(serverId)) {
+    const leader = getAuctionSeasonFrontRunner(serverId, ownership, balances, market);
+    return leader.assetCents >= AUCTION_SEASON_TARGET_CENTS ? leader : null;
 }
 
 function getAuctionSeasonStandings(archive, fundedIds = []) {
@@ -6043,10 +6089,12 @@ async function finishCompletedAuction(game) {
     const owned = getAuctionOwnership(serverId);
     await ensureAuctionPhotoRefsLoaded([...owned, ...getAuctionBlackHearts(serverId)].map((item) => item.ref));
     const market = getAuctionMarketData(serverId), cash = getAuctionBalances(serverId);
+    const designatedBidders = new Set(getAuctionFlamingHearts(serverId).map(({ bidderId }) => bidderId));
     const couldQualify = !getAuctionSeasonLeader(serverId, owned, cash, market) && game.bidders.some(({ id }) => {
+        if (designatedBidders.has(id)) return false;
         const cards = owned.filter((item) => item.ownerId === id);
-        const possibleGrowth = cards.filter((item) => market.hearts.has(auctionPhotoKey(item.ref))).length * (690 + 500 * owned.length);
-        return flamingHeartAssetCents(cards, cash[id], market) + possibleGrowth > 500000;
+        const possibleGrowth = cards.filter((item) => market.hearts.has(auctionPhotoKey(item.ref))).length * (AUCTION_BLACK_HEART_BASE_CENTS + 500 * owned.length);
+        return flamingHeartAssetCents(cards, cash[id], market) + possibleGrowth > AUCTION_FLAMING_HEART_MIN_ASSETS_CENTS;
     });
     const [flamingGallery, flamingAudio] = couldQualify ? await Promise.all([loadFlamingHeartGallery(), getFlamingHeartAudioChoices()]) : [[], []];
     let closedSeason = null;
@@ -7320,20 +7368,45 @@ function renderAuctionLotPhotos(refs, captions) {
 
 function renderDutchAuctionControls(game, controls, available) {
     const { ask } = game.openLot, index = game.index;
-    const price = document.createElement("p"); price.className = "auctionDutchPrice"; price.setAttribute("role", "status");
+    const price = document.createElement("p");
+    price.className = "auctionDutchPrice";
+    price.setAttribute("role", "status");
     price.textContent = `Asking price $${ask.toLocaleString()}`;
-    const accept = document.createElement("button"); accept.type = "button"; accept.className = "adventurePrimary";
-    accept.textContent = `Bid at $${ask.toLocaleString()}`; accept.disabled = game.saving || !available || ask > game.remaining;
-    accept.addEventListener("click", () => advanceDutchAuction(true, index, ask));
-    const wait = document.createElement("button"); wait.type = "button"; wait.disabled = game.saving;
-    wait.textContent = !available ? "Skip unavailable lot" : ask === 1 ? "Pass at $1" : `Wait for $${Math.max(1, ask - auctionDutchDrop(ask)).toLocaleString()}`;
-    wait.addEventListener("click", () => advanceDutchAuction(false, index, ask));
-    controls.append(price, accept, wait);
-    if (available && ask > Math.max(1, game.remaining, ...Object.values(game.balances))) {
-        const skip = document.createElement("button"); skip.type = "button"; skip.textContent = "Skip to an affordable price"; skip.disabled = game.saving;
-        skip.addEventListener("click", () => advanceDutchAuction(false, index, ask, true)); controls.appendChild(skip);
+
+    const accept = document.createElement("button");
+    accept.type = "button";
+    accept.className = "adventurePrimary";
+    accept.textContent = `Bid at $${ask.toLocaleString()}`;
+    accept.disabled = game.saving || !available || ask > game.remaining;
+    accept.addEventListener("click", () => advanceDutchAuction("bid", index, ask));
+    controls.append(price, accept);
+
+    if (available && ask > 1) {
+        const wait = document.createElement("button");
+        wait.type = "button";
+        wait.disabled = game.saving;
+        wait.textContent = `Wait for $${Math.max(1, ask - auctionDutchDrop(ask)).toLocaleString()}`;
+        wait.addEventListener("click", () => advanceDutchAuction("wait", index, ask));
+        controls.appendChild(wait);
     }
-    const help = document.createElement("small"); help.textContent = "Everyone decides at the current price. A random draw breaks ties before the price drops.";
+    if (available && game.remaining > 0 && ask > game.remaining) {
+        const skip = document.createElement("button");
+        skip.type = "button";
+        skip.textContent = "Skip to an affordable price";
+        skip.disabled = game.saving;
+        skip.addEventListener("click", () => advanceDutchAuction("affordable", index, ask));
+        controls.appendChild(skip);
+    }
+
+    const pass = document.createElement("button");
+    pass.type = "button";
+    pass.disabled = game.saving;
+    pass.textContent = available ? "Pass on this lot" : "Skip unavailable lot";
+    pass.addEventListener("click", () => advanceDutchAuction("pass", index, ask));
+    controls.appendChild(pass);
+
+    const help = document.createElement("small");
+    help.textContent = "Skip stops at the first price you can afford if nobody buys sooner. Passing lets the other bidders finish this lot. A draw breaks ties at the same price.";
     controls.appendChild(help);
 }
 
