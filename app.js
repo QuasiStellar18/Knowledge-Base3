@@ -82,7 +82,7 @@ const UNLOCK_SESSION_KEY = "knowledgeDiscordUnlocked";
 const MAX_LOCAL_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_LOCAL_IMAGES_PER_SEND = 12;
 const IMAGE_DRAFT_WHEEL_SPIN_MS = 1800;
-const APP_BUILD_VERSION = "184";
+const APP_BUILD_VERSION = "185";
 const AUCTION_BLACK_HEART = "🖤";
 const AUCTION_BLACK_HEART_BASE_CENTS = 1200;
 const AUCTION_BLACK_HEART_CASH_PER_LOT = 1;
@@ -4434,8 +4434,9 @@ async function getFlamingHeartAudioChoices() {
 }
 
 function prepareAuctionFlamingHearts(game, gallery, balances, cardsByBidder, market, events, at, audioChoices) {
-    const settings = state.structure.settings, hearts = [...(settings.auctionFlamingHearts || [])], acquired = [], reset = new Set();
-    if (!gallery.length) return { hearts, acquired, reset };
+    const settings = state.structure.settings, hearts = [...(settings.auctionFlamingHearts || [])], acquired = [];
+    const released = new Set(), reset = new Set();
+    if (!gallery.length) return { hearts, acquired, released, reset };
     const blocked = unavailableFlamingPhotoKeys({ inAuctions: true, previouslySold: true, finishedAuctionId: game.auctionId });
     const designatedBidders = new Set();
     for (const heart of hearts) {
@@ -4446,23 +4447,28 @@ function prepareAuctionFlamingHearts(game, gallery, balances, cardsByBidder, mar
     for (const bidder of getAuctionBidders(game.serverId)) {
         if (designatedBidders.has(bidder.id) || !game.bidders.some((person) => person.id === bidder.id)) continue;
         const cards = cardsByBidder.get(bidder.id) || [];
-        const sacrificedCents = flamingHeartAssetCents(cards, balances[bidder.id], market);
-        if (sacrificedCents <= AUCTION_FLAMING_HEART_MIN_ASSETS_CENTS || Math.random() >= .08 + getAuctionPersonalitySliders(bidder).risk * .002) continue;
+        const assetCents = flamingHeartAssetCents(cards, balances[bidder.id], market);
+        if (assetCents <= AUCTION_FLAMING_HEART_MIN_ASSETS_CENTS || Math.random() >= .08 + getAuctionPersonalitySliders(bidder).risk * .002) continue;
         const top = sortFlamingHeartCandidates(gallery.filter(({ ref }) => !blocked.has(auctionPhotoKey(ref))), bidder).slice(0, 5);
         const target = shuffledCopy(top).sort((a, b) => b.taste - a.taste)[0];
         if (!target) continue;
         const id = newLocalGameRecordId();
         const assigned = settings.localAudio?.assignments?.[bidder.id];
         const audioTrackId = audioChoices.includes(assigned) ? assigned : shuffledCopy(audioChoices)[0] || null;
+        const surrendered = cards.filter(({ ref }) => !auctionBlackHeartForPhoto(ref));
+        const sacrificedCents = flamingHeartAssetCents(surrendered, balances[bidder.id], market);
         const heart = { id, serverId: game.serverId, bidderId: bidder.id, bidderName: bidder.name, ref: target.ref, auctionId: game.auctionId, createdAt: at, resolvedAt: null, sacrificedCents, audioTrackId, acquiredOnDesignation: true };
         hearts.push(heart);
         acquired.push({ item: flamingHeartDesignationOwnership(heart), message: target.message });
         blocked.add(auctionPhotoKey(target.ref)); reset.add(bidder.id);
         designatedBidders.add(bidder.id);
         balances[bidder.id] = 0;
-        cards.forEach(({ ref }) => events.push({ serverId: game.serverId, type: "flaming-release", ref, fromOwnerId: bidder.id, createdAt: at }));
+        for (const item of surrendered) {
+            released.add(item);
+            events.push({ serverId: game.serverId, type: "flaming-release", ref: item.ref, fromOwnerId: bidder.id, createdAt: at });
+        }
     }
-    return { hearts, acquired, reset };
+    return { hearts, acquired, released, reset };
 }
 function getPhotoReactionEmojis(ref, message = auctionPhotoMessage(ref), includePost = true, blackHeart = Boolean(auctionBlackHeartForPhoto(ref)), flamingHeart = getAuctionFlamingPhotoIndex().marked.has(auctionPhotoKey(ref))) {
     const reactions = auctionBlackHeartReactions(includePost ? message : null, blackHeart);
@@ -4598,7 +4604,7 @@ async function openFlamingReward(reward) {
 function renderFlamingHeartChannel() {
     const page = document.createElement("section"), title = document.createElement("h3"), info = document.createElement("p");
     page.className = "blindAuction auctionExtraPage flamingHeartPage"; title.textContent = "#flaming-heart";
-    info.textContent = `A personality can give up a portfolio and balance worth more than ${auctionMoney(AUCTION_FLAMING_HEART_MIN_ASSETS_CENTS / 100)} to claim an unowned photo and give it a Flaming Heart. Each personality can have one active Flaming Heart per season. Each reaction John adds pays both players $100. The personality picks first from the random photo pool.`;
+    info.textContent = `To claim an unowned photo and give it a Flaming Heart, a personality needs more than ${auctionMoney(AUCTION_FLAMING_HEART_MIN_ASSETS_CENTS / 100)} in cash and portfolio value. She keeps her Black Heart photos and gives up her cash and other photos. Each personality can have one active Flaming Heart per season. Each reaction John adds pays both players $100. The personality picks first from the random photo pool.`;
     page.append(title, info);
     const rewards = getPendingFlamingRewards(), hearts = getAuctionFlamingHearts(undefined, { includeArchived: true });
     rewards.forEach((reward) => {
@@ -4870,7 +4876,7 @@ function prepareAuctionBlackHearts(game, flamingGallery = [], flamingAudio = [])
     const reachedTarget = frontRunner.assetCents >= AUCTION_SEASON_TARGET_CENTS;
     const flaming = prepareAuctionFlamingHearts(game, reachedTarget ? [] : flamingGallery, balances, cardsByBidder, market, events, at, flamingAudio);
     if (flaming.acquired.length) {
-        ownership = [...ownership.filter((item) => item.serverId !== serverId || !flaming.reset.has(item.ownerId)), ...flaming.acquired.map(({ item }) => item)];
+        ownership = [...ownership.filter((item) => !flaming.released.has(item)), ...flaming.acquired.map(({ item }) => item)];
         market.flamingPhotoKeys = new Set(flaming.hearts.map(({ ref }) => auctionPhotoKey(ref)));
         frontRunner = getAuctionSeasonFrontRunner(serverId, ownership, balances, market);
     }
