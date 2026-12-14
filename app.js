@@ -82,7 +82,7 @@ const UNLOCK_SESSION_KEY = "knowledgeDiscordUnlocked";
 const MAX_LOCAL_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_LOCAL_IMAGES_PER_SEND = 12;
 const IMAGE_DRAFT_WHEEL_SPIN_MS = 1800;
-const APP_BUILD_VERSION = "185";
+const APP_BUILD_VERSION = "187";
 const AUCTION_BLACK_HEART = "🖤";
 const AUCTION_BLACK_HEART_BASE_CENTS = 1200;
 const AUCTION_BLACK_HEART_CASH_PER_LOT = 1;
@@ -209,6 +209,9 @@ const els = {
     channels: document.getElementById("channels"),
     activeTitle: document.getElementById("activeTitle"),
     activeMeta: document.getElementById("activeMeta"),
+    channelPhotoTabs: document.getElementById("channelPhotoTabs"),
+    channelNotesTab: document.getElementById("channelNotesTab"),
+    channelRankingsTab: document.getElementById("channelRankingsTab"),
     messages: document.getElementById("messages"),
     noteInput: document.getElementById("noteInput"),
     sendBtn: document.getElementById("sendBtn"),
@@ -331,6 +334,8 @@ async function initApp() {
 }
 
 function bindEvents() {
+    els.channelNotesTab.addEventListener("click", () => void openChannelPhotoTab("notes"));
+    els.channelRankingsTab.addEventListener("click", () => void openChannelPhotoTab("rankings"));
     els.sendBtn.addEventListener("click", sendMessage);
 
     els.noteInput.addEventListener("keydown", (event) => {
@@ -503,7 +508,7 @@ function normalizeStructure(savedStructure) {
             // Never silently discard curated records while opening a workspace.
             hallOfFame: Array.isArray(base.settings?.hallOfFame) ? base.settings.hallOfFame : [],
             museumExhibits: Array.isArray(base.settings?.museumExhibits) ? base.settings.museumExhibits : [],
-            thisOrThatHistory: Array.isArray(base.settings?.thisOrThatHistory) ? base.settings.thisOrThatHistory.slice(-2000) : [],
+            thisOrThatHistory: Array.isArray(base.settings?.thisOrThatHistory) ? base.settings.thisOrThatHistory : [],
             tournamentHistory: Array.isArray(base.settings?.tournamentHistory) ? base.settings.tournamentHistory : [],
             auctionBidders: Array.isArray(base.settings?.auctionBidders) ? base.settings.auctionBidders : [],
             auctionOwnership: Array.isArray(base.settings?.auctionOwnership) ? base.settings.auctionOwnership : [],
@@ -1439,7 +1444,59 @@ function isActiveView(type, id) {
     return state.activeView.type === type && state.activeView.id === id;
 }
 
+function isGalleryChannel(channel) {
+    return Boolean(channel?.isDraftRankingsChannel || channel?.isThisOrThatChannel || channel?.isThisOrThatRankingsChannel || channel?.isTournamentRankingsChannel || channel?.isHolisticRankingsChannel || channel?.isHallOfFameChannel || channel?.isMuseumExhibitsChannel);
+}
+
+function isChannelPhotoRankingsOpen() {
+    return state.activeView.type === "channel" && state.activeView.channelTab === "rankings";
+}
+
+async function openChannelPhotoTab(tab) {
+    const current = state.activeView, channel = getActiveChannel();
+    if (!state.ready || !state.isUnlocked || current.type !== "channel" || !channel || isGalleryChannel(channel)) return;
+    if ((current.channelTab || "notes") === tab && !current.rankingsError) return;
+
+    const view = { type: "channel", id: channel.id, channelTab: tab };
+    const serverId = getActiveServer()?.id;
+    state.activeView = view;
+    state.sourceFocus = null;
+    state.selectedPhotoRefs = [];
+    renderHeader();
+    renderMessages();
+    renderComposer();
+    els.messages.scrollTop = 0;
+    if (tab !== "rankings") return;
+
+    try {
+        const messages = await getChannelMessages(channel.id);
+        if (state.activeView !== view) return;
+        const photos = new Map();
+        for (const message of messages) {
+            for (const attachment of message?.attachments || []) {
+                if (!attachment.type?.startsWith("image/")) continue;
+                const ref = { channelId: channel.id, messageId: message.id, attachmentId: attachment.id };
+                photos.set(auctionPhotoKey(ref), { ref, attachment });
+            }
+        }
+        view.rankedPhotos = getThisOrThatInsights(serverId, photos).images;
+    } catch (error) {
+        console.warn("Could not load this channel's photo rankings:", error);
+        view.rankingsError = true;
+    }
+    if (state.activeView === view) renderMessages();
+}
+
 function renderHeader() {
+    const channel = getActiveChannel();
+    const showTabs = state.ready && state.isUnlocked && state.activeView.type === "channel" && Boolean(channel) && !isGalleryChannel(channel);
+    const rankingsOpen = showTabs && isChannelPhotoRankingsOpen();
+    els.channelPhotoTabs.hidden = !showTabs;
+    els.chat.classList.toggle("hasChannelPhotoTabs", showTabs);
+    els.chat.classList.toggle("channelPhotoRankingsOpen", rankingsOpen);
+    els.channelNotesTab.setAttribute("aria-pressed", String(!rankingsOpen));
+    els.channelRankingsTab.setAttribute("aria-pressed", String(rankingsOpen));
+
     const isRandomArray = state.activeView.type === "randomArray";
     els.saveRandomArrayBtn.hidden = !isRandomArray;
     els.saveRandomArrayBtn.disabled = !isRandomArray || state.randomPhotoArray.length === 0;
@@ -1449,7 +1506,7 @@ function renderHeader() {
         : state.activeView.type === "randomArray"
             ? "Random array note"
             : "Random note";
-    const compareAvailable = state.ready && state.isUnlocked && !["settings", "stats", "focusSession", "rouletteSlideshow", "imageDraft", "channelQuiz", "adventureStudio", "adventureEditor", "adventureMap", "adventurePlay"].includes(state.activeView.type);
+    const compareAvailable = state.ready && state.isUnlocked && !rankingsOpen && !["settings", "stats", "focusSession", "rouletteSlideshow", "imageDraft", "channelQuiz", "adventureStudio", "adventureEditor", "adventureMap", "adventurePlay"].includes(state.activeView.type);
     els.comparePhotosBtn.hidden = !compareAvailable;
     els.comparePhotosBtn.disabled = !compareAvailable;
 
@@ -1625,7 +1682,6 @@ function renderHeader() {
         return;
     }
 
-    const channel = getActiveChannel();
     if (channel?.isDraftRankingsChannel) {
         els.activeTitle.textContent = "Draft Rankings";
         els.activeMeta.textContent = "Live average draft positions for photos that have appeared in an Image Draft";
@@ -1849,6 +1905,11 @@ function renderMessages() {
     }
     if (state.activeView.type === "channel" && activeChannel?.isMuseumExhibitsChannel) {
         renderMuseumExhibitsChannel();
+        return;
+    }
+
+    if (isChannelPhotoRankingsOpen()) {
+        renderChannelPhotoRankings();
         return;
     }
 
@@ -3009,26 +3070,30 @@ function chooseThisOrThatPair(winnerStays = null) {
     return [first, drawCandidate(candidates.filter((item) => photoRefKey(item.ref) !== photoRefKey(first.ref)))];
 }
 
-function getThisOrThatInsights(serverId = getActiveServer()?.id) {
+function getThisOrThatInsights(serverId = getActiveServer()?.id, channelPhotos = null) {
     const history = (state.structure.settings.thisOrThatHistory || [])
         .filter((round) => round.winner && round.loser)
         .filter((round) => (round.serverId || getChannelServer(round.winner.channelId)?.id) === serverId);
     const records = new Map();
     const ensure = (ref) => {
-        const key = photoRefKey(ref);
-        if (!records.has(key)) records.set(key, { ref, wins: 0, losses: 0 });
+        const photo = channelPhotos?.get(auctionPhotoKey(ref));
+        if (channelPhotos && !photo) return null;
+        const sourceRef = photo?.ref || ref;
+        const key = photoRefKey(sourceRef);
+        if (!records.has(key)) records.set(key, { ref: sourceRef, attachment: photo?.attachment, wins: 0, losses: 0 });
         return records.get(key);
     };
     history.forEach((round) => {
-        ensure(round.winner).wins += 1;
-        ensure(round.loser).losses += 1;
+        const winner = ensure(round.winner), loser = ensure(round.loser);
+        if (winner) winner.wins += 1;
+        if (loser) loser.losses += 1;
     });
     const images = [...records.values()].map((item) => ({
         ...item,
         games: item.wins + item.losses,
         winRate: item.wins + item.losses ? item.wins / (item.wins + item.losses) : 0,
         score: item.wins - item.losses,
-        attachment: findAttachment(item.ref)
+        attachment: item.attachment || findAttachment(item.ref)
     })).sort((a, b) => b.score - a.score || b.winRate - a.winRate || b.games - a.games);
     return { rounds: history.length, images };
 }
@@ -3042,7 +3107,7 @@ async function chooseThisOrThatWinner(winner, loser) {
     try {
         const serverId = getActiveServer()?.id;
         const choice = { id: newLocalGameRecordId(), serverId, winner: structuredClone(winner.ref), loser: structuredClone(loser.ref), at: new Date().toISOString() };
-        await saveAuctionChanges(() => ({ thisOrThatHistory: [...(state.structure.settings.thisOrThatHistory || []), choice].slice(-2000) }));
+        await saveAuctionChanges(() => ({ thisOrThatHistory: [...(state.structure.settings.thisOrThatHistory || []), choice] }));
         await checkAuctionSeasonAfterChange(serverId);
         game.rounds += 1;
         [[winner, "wins"], [loser, "losses"]].forEach(([candidate, field]) => {
@@ -3295,6 +3360,115 @@ function renderThisOrThatGame() {
     end.addEventListener("click", () => { finishThisOrThatSession(); renderMessages(); });
     page.append(matchup, skip, end);
     els.messages.appendChild(page);
+}
+
+function renderChannelPhotoRankings() {
+    const view = state.activeView;
+    const page = document.createElement("section");
+    page.className = "draftRankingsChannel";
+    els.messages.appendChild(page);
+
+    if (view.rankingsError) {
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.textContent = "Retry";
+        retry.addEventListener("click", () => void openChannelPhotoTab("rankings"));
+        page.append(emptyPanel("Could not load this channel’s rankings."), retry);
+        return;
+    }
+    if (!view.rankedPhotos) {
+        page.appendChild(emptyPanel("Loading channel rankings…"));
+        return;
+    }
+
+    const saved = state.structure.settings.channelThisOrThatLimits?.[view.id];
+    const top = Number.isSafeInteger(saved?.top) && saved.top >= 0 ? saved.top : 25;
+    const bottom = Number.isSafeInteger(saved?.bottom) && saved.bottom >= 0 ? saved.bottom : 5;
+    const controls = document.createElement("form");
+    controls.className = "channelRankingCounts";
+    const makeCount = (title, value) => {
+        const label = document.createElement("label"), input = document.createElement("input");
+        label.textContent = title;
+        input.type = "number";
+        input.inputMode = "numeric";
+        input.min = "0";
+        input.step = "1";
+        input.required = true;
+        input.value = String(value);
+        label.appendChild(input);
+        controls.appendChild(label);
+        return input;
+    };
+    const topInput = makeCount("Top photos", top), bottomInput = makeCount("Bottom photos", bottom);
+    const save = document.createElement("button"), status = document.createElement("p");
+    save.type = "submit";
+    save.textContent = "Apply";
+    status.setAttribute("role", "status");
+    controls.append(save, status);
+    controls.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const next = { top: topInput.valueAsNumber, bottom: bottomInput.valueAsNumber };
+        if (!Object.values(next).every((count) => Number.isSafeInteger(count) && count >= 0)) {
+            status.textContent = "Enter a nonnegative whole number for each group.";
+            return;
+        }
+        save.disabled = true;
+        try {
+            await saveAuctionChanges(() => ({
+                channelThisOrThatLimits: { ...(state.structure.settings.channelThisOrThatLimits || {}), [view.id]: next }
+            }));
+            if (state.activeView === view) {
+                renderMessages();
+                els.messages.querySelector(".channelRankingCounts button")?.focus({ preventScroll: true });
+            }
+        } catch (error) {
+            console.warn("Could not save the photo ranking counts:", error);
+            status.textContent = "Could not save the counts. Try again.";
+            save.disabled = false;
+        }
+    });
+    page.appendChild(controls);
+
+    const ranked = view.rankedPhotos.filter(({ attachment }) => shouldShowAttachment(attachment));
+    if (!ranked.length) {
+        page.appendChild(emptyPanel("No photos in this channel have This or That rankings yet."));
+        return;
+    }
+    if (!top && !bottom) {
+        page.appendChild(emptyPanel("Set a count above zero to show ranked photos."));
+        return;
+    }
+
+    const entries = ranked.map((item, index) => ({ item, position: index + 1 }));
+    const groups = [
+        { title: "Top photos", entries: entries.slice(0, top) },
+        { title: "Bottom photos", entries: bottom ? entries.slice(-bottom).reverse() : [] }
+    ];
+    for (const group of groups) {
+        if (!group.entries.length) continue;
+        const section = document.createElement("section"), heading = document.createElement("h3"), grid = document.createElement("div");
+        heading.textContent = group.title;
+        grid.className = "channelRankingGrid";
+        for (const { item, position } of group.entries) {
+            const { attachment, ref } = item;
+            const card = document.createElement("article"), preview = document.createElement("button"), image = document.createElement("img");
+            const title = document.createElement("strong"), stats = document.createElement("small");
+            card.className = "channelRankingCard";
+            preview.type = "button";
+            preview.className = "channelRankingPreview";
+            image.alt = attachment.note || attachment.name || "Ranked photo";
+            image.loading = "lazy";
+            setRenderedImageSource(image, attachment);
+            preview.appendChild(image);
+            preview.addEventListener("click", () => openImageViewer(attachment, image.alt, [{ attachment, alt: image.alt, ref }]));
+            title.textContent = `#${position} · ${image.alt}`;
+            stats.textContent = `Score ${item.score} · ${item.wins}W / ${item.losses}L`;
+            card.append(preview, title, stats, createAuctionSourceButton(ref));
+            grid.appendChild(card);
+        }
+        section.append(heading, grid);
+        page.appendChild(section);
+    }
 }
 
 function renderThisOrThatRankingsChannel() {
@@ -17536,8 +17710,7 @@ function renderAttachments(attachments, message, channelId) {
 function renderComposer() {
     const hasChannel = Boolean(state.activeChannelId);
     const channel = getActiveChannel();
-    const isGalleryChannel = Boolean(channel?.isDraftRankingsChannel || channel?.isThisOrThatChannel || channel?.isThisOrThatRankingsChannel || channel?.isTournamentRankingsChannel || channel?.isHolisticRankingsChannel || channel?.isHallOfFameChannel || channel?.isMuseumExhibitsChannel);
-    const enabled = state.ready && state.isUnlocked && hasChannel && state.activeView.type === "channel" && !isGalleryChannel;
+    const enabled = state.ready && state.isUnlocked && hasChannel && state.activeView.type === "channel" && !isGalleryChannel(channel) && !isChannelPhotoRankingsOpen();
     const canCompose = enabled && !state.pendingMessageSave;
     els.noteInput.disabled = !canCompose;
     els.sendBtn.disabled = !canCompose;
@@ -17939,6 +18112,7 @@ async function sendMessage() {
         || !state.activeChannelId
         || !state.ready
         || state.activeView.type !== "channel"
+        || isChannelPhotoRankingsOpen()
         || state.pendingMessageSave
     ) {
         return;
