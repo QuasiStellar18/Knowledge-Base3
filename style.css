@@ -717,6 +717,38 @@ select:focus-visible {
     background: var(--chat-bg);
 }
 
+#chat.hasChannelPhotoTabs {
+    grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+}
+
+#channelPhotoTabs:not([hidden]) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px clamp(10px, 2vw, 20px);
+    border-bottom: 1px solid var(--border);
+}
+
+#channelPhotoTabs button {
+    min-height: 40px;
+    padding: 5px 12px;
+    border: 1px solid transparent;
+    border-radius: var(--radius);
+    color: var(--muted);
+    background: transparent;
+    font-weight: 700;
+}
+
+#channelPhotoTabs button[aria-pressed="true"] {
+    border-color: var(--border);
+    background: var(--panel-hover);
+    color: var(--text);
+}
+
+#chat.channelPhotoRankingsOpen :is(#input-bar, .searchWrap, #randomMessageBtn, #mobileRandomBtn, #mobileAddImageBtn) {
+    display: none;
+}
+
 #mobileQuickActions {
     display: none;
 }
@@ -1575,6 +1607,86 @@ select:focus-visible {
 .draftRankingsList {
     display: grid;
     gap: 10px;
+}
+
+.channelRankingCounts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 8px 12px;
+}
+
+.channelRankingCounts label {
+    display: grid;
+    gap: 4px;
+    font-size: 13px;
+}
+
+.channelRankingCounts input {
+    width: 7rem;
+    min-height: 38px;
+    padding: 4px 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--panel-bg);
+    color: var(--text);
+    font: inherit;
+}
+
+.channelRankingCounts button,
+.channelRankingCard > button:last-child {
+    min-height: 38px;
+}
+
+.channelRankingCounts [role="status"]:empty {
+    display: none;
+}
+
+.channelRankingGrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 145px), 1fr));
+    gap: 10px;
+    margin-top: 8px;
+}
+
+.channelRankingCard {
+    display: grid;
+    grid-template-rows: auto auto 1fr auto;
+    align-items: start;
+    gap: 5px;
+    min-width: 0;
+    padding: 7px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--panel-bg);
+}
+
+.channelRankingCard strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.channelRankingCard small {
+    color: var(--muted);
+}
+
+.channelRankingPreview {
+    display: block;
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    padding: 0;
+    overflow: hidden;
+    border-radius: 6px;
+    background: var(--chat-bg);
+    cursor: zoom-in;
+}
+
+.channelRankingPreview img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
 }
 
 .draftRankingItem {
