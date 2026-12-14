@@ -56,6 +56,7 @@ const DEFAULT_STRUCTURE = {
         auctionHistory: [],
         auctionTrades: [],
         auctionBlackHearts: [],
+        auctionHeartZonePopup: true,
         auctionFlamingHearts: [],
         auctionFlamingRewards: [],
         auctionFlamingReactions: {},
@@ -82,7 +83,7 @@ const UNLOCK_SESSION_KEY = "knowledgeDiscordUnlocked";
 const MAX_LOCAL_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_LOCAL_IMAGES_PER_SEND = 12;
 const IMAGE_DRAFT_WHEEL_SPIN_MS = 1800;
-const APP_BUILD_VERSION = "187";
+const APP_BUILD_VERSION = "189";
 const AUCTION_BLACK_HEART = "🖤";
 const AUCTION_BLACK_HEART_BASE_CENTS = 1200;
 const AUCTION_BLACK_HEART_CASH_PER_LOT = 1;
@@ -280,6 +281,10 @@ const els = {
 document.addEventListener("DOMContentLoaded", initApp);
 
 async function initApp() {
+    // A copied launch page can leave a stray separator outside the app root.
+    for (const node of [...document.body.childNodes]) {
+        if (node.nodeType === Node.TEXT_NODE && ["/", "\\"].includes(node.textContent.trim())) node.remove();
+    }
     console.log("initApp: start");
     bindEvents();
     render();
@@ -1127,6 +1132,8 @@ function renderSpecialViews() {
         prefix: "◉",
         title: "Timer, metronome, and collection slideshow"
     }));
+    group.appendChild(renderSmartChannelRow({ id: "hypno", type: "photoEditor", label: "Hypno editor", prefix: "◎" }));
+    group.appendChild(renderSmartChannelRow({ id: "captioned", type: "photoEditor", label: "Caption editor", prefix: "Aa" }));
     if (state.randomPhotoArray.length > 0) {
         group.appendChild(renderSmartChannelRow({
             id: "random-photo-array",
@@ -1244,6 +1251,10 @@ function renderSmartChannelRow(view) {
         : `<span class="hash">${escapeHTML(view.prefix)}</span><span>${escapeHTML(view.label)}</span>`;
     select.innerHTML = labelHTML;
     select.addEventListener("click", async () => {
+        if (view.type === "photoEditor") {
+            openPhotoCopyEditor(view.id);
+            return;
+        }
         await openView(view.type, view.id);
     });
 
@@ -2222,6 +2233,8 @@ function openPhotoActionSheet({ message, attachment, channelId, viewerItems, vie
         action("Copy to audio cover staging", () => copyPhotoToAudioCoverStaging(ref)),
         action(attachment.note ? "Edit image note" : "Add image note", () => editAttachmentNote(message.id, attachment.id, channelId)),
         action("Blur regions & copy to #censored", () => openCensorEditor({ attachment, channelId, sourceRef: ref })),
+        action("Edit in Hypno", () => openPhotoCopyEditor("hypno", attachment, ref)),
+        action("Add captions", () => openPhotoCopyEditor("captioned", attachment, ref)),
         action(state.selectedPhotoRefs.some((item) => photoRefKey(item) === photoRefKey(ref)) ? "Remove from compare" : "Add to compare (select 2–4 photos)", () => togglePhotoSelection(ref, !state.selectedPhotoRefs.some((item) => photoRefKey(item) === photoRefKey(ref)))),
         action(attachment.hidden ? "Unhide photo" : "Hide photo", () => toggleAttachmentFlag(ref, "hidden"), !attachment.hidden),
         action("Start slideshow", () => openSlideshow(viewerItems?.length ? viewerItems : [{ attachment, alt: alt || attachment.name || "Local photo", channelName: getChannelById(channelId)?.name || "channel", date: message.createdAt, tags: message.tags || [] }])),
@@ -2230,6 +2243,732 @@ function openPhotoActionSheet({ message, attachment, channelId, viewerItems, vie
     modal.addEventListener("click", (event) => { if (event.target === modal) close(); });
     modal.appendChild(card);
     document.body.appendChild(modal);
+}
+
+function photoEditorButton(label, action) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.addEventListener("click", action);
+    return button;
+}
+
+function photoEditorField(parent, labelText, control) {
+    const label = document.createElement("label");
+    label.textContent = labelText;
+    label.appendChild(control);
+    parent.appendChild(label);
+    return control;
+}
+
+function photoEditorInput(type, value, limits = {}) {
+    const input = document.createElement("input");
+    input.type = type;
+    Object.assign(input, limits);
+    if (type === "checkbox") input.checked = value;
+    else input.value = value;
+    return input;
+}
+
+function loadPhotoEditorImage(attachment) {
+    return new Promise((resolve, reject) => {
+        const photo = new Image();
+        const url = attachment.blob ? URL.createObjectURL(attachment.blob) : "";
+        photo.onload = () => {
+            if (url) URL.revokeObjectURL(url);
+            resolve(photo);
+        };
+        photo.onerror = () => {
+            if (url) URL.revokeObjectURL(url);
+            reject(new Error("Could not open this image."));
+        };
+        photo.src = url || attachment.dataUrl || "";
+    });
+}
+
+async function savePhotoEditorCopy(serverId, channelName, blob, originalName, captionText = "") {
+    if (!(await hasSpaceForLocalFiles([blob]))) return null;
+    const server = state.structure.servers.find(({ id }) => id === serverId);
+    if (!server) throw new Error("The source workspace is unavailable.");
+    let channel = allChannels(server).find((item) => normalizeChannelName(item.name) === channelName);
+    if (!channel) {
+        const category = server.categories[0];
+        if (!category) throw new Error("Create a folder in this workspace first.");
+        channel = { id: uniqueId("channel", channelName), name: channelName };
+        category.channels.push(channel);
+        try { await saveStructure(state.structure); }
+        catch (error) {
+            category.channels = category.channels.filter((item) => item !== channel);
+            throw error;
+        }
+        renderChannels();
+    }
+    if (isGalleryChannel(channel)) throw new Error(`Rename the existing #${channelName} gallery before saving.`);
+    const extension = blob.type === "image/gif" ? "gif" : "png";
+    const name = (originalName || "photo").replace(/\.[^.]+$/, "") || "photo";
+    const attachment = fileToAttachment(new File([blob], `${name}-${channelName}.${extension}`, { type: blob.type }));
+    const message = createMessage(captionText, [attachment]);
+    await saveChannelMessage(channel.id, message);
+    const cached = state.messagesByChannel.get(channel.id);
+    if (cached) cached.push(message);
+    if (state.channelMessageCounts.has(channel.id)) state.channelMessageCounts.set(channel.id, state.channelMessageCounts.get(channel.id) + 1);
+    if (state.activeView.type === "channel" && state.activeChannelId === channel.id) render();
+    refreshStorageEstimate();
+    return channel;
+}
+
+function openPhotoCopyEditor(mode, source = null, sourceRef = null) {
+    if (!state.ready || !state.isUnlocked || document.querySelector(".photoCopyEditor")) return;
+    const hypno = mode === "hypno", serverId = getChannelServer(sourceRef?.channelId)?.id || getActiveServer()?.id;
+    if (!serverId) return;
+    const dialog = document.createElement("dialog"), heading = document.createElement("h2"), header = document.createElement("header");
+    const body = document.createElement("div"), preview = document.createElement("div"), settings = document.createElement("fieldset");
+    const footer = document.createElement("footer"), status = document.createElement("p"), canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d");
+    dialog.className = "photoCopyEditor";
+    heading.textContent = hypno ? "Hypno editor" : "Caption editor";
+    dialog.setAttribute("aria-label", heading.textContent);
+    const close = photoEditorButton("Close", () => dialog.close());
+    header.append(heading, close);
+    body.className = "photoCopyEditorBody";
+    status.setAttribute("role", "status");
+    canvas.hidden = true;
+    canvas.setAttribute("aria-label", hypno ? "Photo preview and spiral drawing area" : "Photo preview and caption placement area");
+    const empty = document.createElement("p");
+    empty.textContent = "Choose a background photo.";
+    preview.className = "photoCopyPreview";
+    preview.append(empty, canvas);
+    body.append(preview, settings);
+    dialog.append(header, body, footer, status);
+
+    let background = null, filename = "", loading = false, saving = false, loadId = 0, frame = 0, phase = 0, playing = false, startedAt = 0, destination = null;
+    const backgroundInput = photoEditorField(settings, "Background photo", photoEditorInput("file", "", { accept: "image/*" }));
+    const save = photoEditorButton(`Save to #${mode}`, () => void saveCopy());
+    const destinationButton = photoEditorButton(`Open #${mode}`, () => {
+        if (!destination) return;
+        dialog.close();
+        void openView("channel", destination.id);
+    });
+    destinationButton.hidden = true;
+    footer.append(save, destinationButton);
+
+    const editor = hypno ? createHypnoPhotoControls(settings, footer, canvas, update) : createCaptionPhotoControls(settings, canvas, update);
+    function paint(target, position, animated) {
+        if (!background || !target) return;
+        const { width, height } = target.canvas;
+        target.clearRect(0, 0, width, height);
+        if (animated) {
+            target.fillStyle = "#14131a";
+            target.fillRect(0, 0, width, height);
+        }
+        target.drawImage(background, 0, 0, width, height);
+        editor.paint(target, position);
+    }
+    function update() {
+        save.disabled = !background || loading || saving || editor.loading() || !editor.hasEdit();
+        settings.disabled = saving;
+        destinationButton.disabled = saving;
+        paint(context, phase, false);
+    }
+    function showFrame(now) {
+        if (!playing) return;
+        const duration = editor.duration();
+        phase = (Math.max(0, now - startedAt) % duration) / duration;
+        paint(context, phase, false);
+        frame = requestAnimationFrame(showFrame);
+    }
+    function pause() {
+        playing = false;
+        cancelAnimationFrame(frame);
+        editor.setPlaying?.(false);
+    }
+    editor.onPlay?.(() => {
+        if (playing) { pause(); return; }
+        if (!background || saving) return;
+        playing = true;
+        startedAt = performance.now() - phase * editor.duration();
+        editor.setPlaying(true);
+        frame = requestAnimationFrame(showFrame);
+    });
+    async function setBackground(attachment) {
+        const id = ++loadId;
+        loading = true;
+        pause();
+        status.textContent = "Loading photo…";
+        update();
+        try {
+            const photo = await loadPhotoEditorImage(attachment);
+            if (loadId !== id || !dialog.open) return;
+            background = photo;
+            filename = attachment.name || "photo";
+            const scale = Math.min(1, 1600 / Math.max(photo.naturalWidth, photo.naturalHeight));
+            canvas.width = Math.max(1, Math.round(photo.naturalWidth * scale));
+            canvas.height = Math.max(1, Math.round(photo.naturalHeight * scale));
+            canvas.hidden = false;
+            empty.hidden = true;
+            phase = 0;
+            status.textContent = "";
+        } catch (error) {
+            if (loadId === id) status.textContent = error.message;
+        } finally {
+            if (loadId === id) {
+                loading = false;
+                update();
+            }
+        }
+    }
+    async function saveCopy() {
+        if (save.disabled) return;
+        saving = true;
+        close.disabled = true;
+        pause();
+        status.textContent = "Creating a separate copy…";
+        try {
+            update();
+            let blob;
+            if (editor.saveAnimated()) {
+                const output = document.createElement("canvas");
+                const scale = Math.min(1, 480 / Math.max(canvas.width, canvas.height));
+                output.width = Math.max(1, Math.round(canvas.width * scale));
+                output.height = Math.max(1, Math.round(canvas.height * scale));
+                const target = output.getContext("2d", { willReadFrequently: true });
+                blob = await encodePhotoEditorGIF(target, editor.duration(), (ctx, progress) => paint(ctx, progress, true));
+            } else {
+                blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+            }
+            if (!blob) throw new Error("The edited image could not be created.");
+            const channel = await savePhotoEditorCopy(serverId, mode, blob, filename, editor.text?.() || "");
+            if (channel) {
+                destination = channel;
+                destinationButton.hidden = false;
+                status.textContent = `Saved ${blob.type === "image/gif" ? "GIF" : "PNG"} to #${channel.name}.`;
+            } else status.textContent = "The copy could not be saved.";
+        } catch (error) {
+            console.warn("Could not save the photo edit:", error);
+            status.textContent = error.message || "Could not save the edit.";
+        } finally {
+            saving = false;
+            close.disabled = false;
+            update();
+        }
+    }
+    backgroundInput.addEventListener("change", () => {
+        const file = backgroundInput.files[0];
+        if (file) void setBackground(fileToAttachment(file));
+    });
+    dialog.addEventListener("cancel", (event) => { if (saving) event.preventDefault(); });
+    dialog.addEventListener("close", () => { loadId++; pause(); editor.close?.(); dialog.remove(); });
+    document.body.appendChild(dialog);
+    dialog.showModal();
+    update();
+    if (source) void setBackground(source);
+}
+
+function photoEditorPoint(canvas, event) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+        x: Math.max(0, Math.min(1, (event.clientX - rect.left) / Math.max(1, rect.width))),
+        y: Math.max(0, Math.min(1, (event.clientY - rect.top) / Math.max(1, rect.height)))
+    };
+}
+
+function createCaptionPhotoControls(settings, canvas, update) {
+    const captions = [{ text: "", size: 8, color: "#ffffff", x: .5, y: .82 }];
+    const selected = photoEditorField(settings, "Caption", document.createElement("select"));
+    const content = photoEditorField(settings, "Text", document.createElement("textarea"));
+    content.rows = 3;
+    const size = photoEditorField(settings, "Text size", photoEditorInput("range", 8, { min: 2, max: 22 }));
+    const color = photoEditorField(settings, "Text color", photoEditorInput("color", "#ffffff"));
+    let index = 0;
+    const help = document.createElement("p");
+    help.textContent = "Tap the photo to position the selected caption.";
+    const arrange = document.createElement("div");
+    arrange.className = "photoEditorActions";
+    const add = photoEditorButton("Add caption", () => {
+        captions.push({ text: "", size: 8, color: "#ffffff", x: .5, y: .22 });
+        index = captions.length - 1;
+        refresh();
+        content.focus();
+    });
+    const remove = photoEditorButton("Remove caption", () => {
+        captions.splice(index, 1);
+        index = Math.max(0, index - 1);
+        refresh();
+    });
+    arrange.append(add, remove);
+    settings.append(arrange, help);
+    function refresh() {
+        selected.replaceChildren(...captions.map((_, position) => new Option(`Caption ${position + 1}`, position)));
+        selected.selectedIndex = index;
+        const current = captions[index];
+        for (const control of [selected, content, size, color, remove]) control.disabled = !current;
+        content.value = current?.text || "";
+        size.value = current?.size || 8;
+        color.value = current?.color || "#ffffff";
+        update();
+    }
+    selected.addEventListener("change", () => { index = selected.selectedIndex; refresh(); });
+    for (const [control, key] of [[content, "text"], [size, "size"], [color, "color"]]) {
+        control.addEventListener("input", () => {
+            captions[index][key] = key === "size" ? Number(control.value) : control.value;
+            update();
+        });
+    }
+    canvas.addEventListener("pointerdown", (event) => {
+        if (settings.disabled || !captions[index]) return;
+        Object.assign(captions[index], photoEditorPoint(canvas, event));
+        update();
+    });
+    queueMicrotask(refresh);
+    return {
+        hasEdit: () => captions.some((caption) => caption.text.trim()),
+        loading: () => false,
+        saveAnimated: () => false,
+        text: () => captions.map(({ text }) => text.trim()).filter(Boolean).join("\n"),
+        paint(context) {
+            const { width, height } = context.canvas;
+            for (const caption of captions) {
+                const text = caption.text.trim();
+                if (!text) continue;
+                const fontSize = Math.max(6, Math.min(width, height) * caption.size / 100), lineHeight = fontSize * 1.18;
+                context.font = `700 ${fontSize}px system-ui, sans-serif`;
+                context.textAlign = "center";
+                context.textBaseline = "middle";
+                context.lineJoin = "round";
+                context.lineWidth = Math.max(1, fontSize / 12);
+                context.strokeStyle = "#131217";
+                context.fillStyle = caption.color;
+                const lines = text.split("\n").flatMap((paragraph) => wrapPhotoCaption(paragraph, context, width * .94));
+                const halfWidth = Math.max(...lines.map((line) => Math.min(context.measureText(line).width, width * .94))) / 2;
+                const x = Math.max(halfWidth + 2, Math.min(width - halfWidth - 2, width * caption.x));
+                const textHeight = lines.length * lineHeight;
+                const firstY = Math.max(lineHeight / 2, Math.min(height - textHeight + lineHeight / 2, height * caption.y - (textHeight - lineHeight) / 2));
+                lines.forEach((line, row) => {
+                    const y = firstY + row * lineHeight;
+                    context.strokeText(line, x, y, width * .94);
+                    context.fillText(line, x, y, width * .94);
+                });
+            }
+        }
+    };
+}
+
+function wrapPhotoCaption(text, context, width) {
+    const lines = [];
+    let line = "";
+    for (const word of text.trim().split(/\s+/)) {
+        const proposed = line ? line + " " + word : word;
+        if (line && context.measureText(proposed).width > width) {
+            lines.push(line);
+            line = word;
+        } else line = proposed;
+    }
+    return [...lines, line];
+}
+
+function createHypnoPhotoControls(settings, footer, canvas, update) {
+    const builtIn = photoEditorField(settings, "Built-in spiral", photoEditorInput("checkbox", true));
+    const gif = photoEditorField(settings, "Transparent spiral GIF", photoEditorInput("file", "", { accept: "image/gif,.gif" }));
+    const overlayOpacity = photoEditorField(settings, "Overlay opacity", photoEditorInput("range", 55, { min: 0, max: 100 }));
+    const drawOpacity = photoEditorField(settings, "Drawn spiral opacity", photoEditorInput("range", 80, { min: 0, max: 100 }));
+    const color = photoEditorField(settings, "Spiral color", photoEditorInput("color", "#eac1ff"));
+    const motion = photoEditorField(settings, "Fixation-dot motion effect", photoEditorInput("checkbox", false));
+    const motionOpacity = photoEditorField(settings, "Motion effect opacity", photoEditorInput("range", 45, { min: 0, max: 100 }));
+    const format = photoEditorField(settings, "Save format", document.createElement("select"));
+    format.append(new Option("Animated GIF", "gif"), new Option("Still PNG", "png"));
+    const layering = document.createElement("p");
+    layering.textContent = "Draw on the photo to place animated spirals along any path.";
+    const fixation = document.createElement("p");
+    fixation.textContent = "Play the preview, look at the center dot for a few seconds, then glance at a still surface.";
+    fixation.hidden = true;
+    const status = document.createElement("p");
+    status.setAttribute("role", "status");
+    let overlay = null, loading = false, version = 0, toggle = () => {}, stroke = null;
+    const strokes = [];
+    const tools = document.createElement("div");
+    tools.className = "photoEditorActions";
+    const undo = photoEditorButton("Undo stroke", () => { strokes.pop(); update(); });
+    const removeOverlay = photoEditorButton("Remove GIF", () => {
+        version++;
+        gif.value = "";
+        loading = false;
+        overlay = null;
+        status.textContent = "";
+        removeOverlay.hidden = true;
+        update();
+    });
+    removeOverlay.hidden = true;
+    tools.append(undo, removeOverlay);
+    const play = photoEditorButton("Play preview", () => toggle());
+    footer.prepend(play);
+    settings.append(tools, layering, fixation, status);
+    settings.addEventListener("input", () => { fixation.hidden = !motion.checked; update(); });
+    gif.addEventListener("change", async () => {
+        const file = gif.files[0];
+        if (!file) return;
+        const request = ++version;
+        loading = true;
+        removeOverlay.hidden = false;
+        status.textContent = "Reading the GIF…";
+        update();
+        try {
+            const decoded = await decodePhotoEditorGIF(file);
+            if (version !== request) return;
+            overlay = decoded;
+            status.textContent = file.name;
+        } catch (error) {
+            if (version === request) status.textContent = error.message;
+        } finally {
+            if (version === request) { loading = false; update(); }
+        }
+    });
+    canvas.addEventListener("pointerdown", (event) => {
+        if (settings.disabled || stroke) return;
+        stroke = { id: event.pointerId, points: [photoEditorPoint(canvas, event)] };
+        strokes.push(stroke.points);
+        if (canvas.hasPointerCapture && event.isTrusted) canvas.setPointerCapture(event.pointerId);
+        update();
+    });
+    canvas.addEventListener("pointermove", (event) => {
+        if (settings.disabled || stroke?.id !== event.pointerId) return;
+        const point = photoEditorPoint(canvas, event), previous = stroke.points.at(-1);
+        if (Math.hypot(point.x - previous.x, point.y - previous.y) < .005) return;
+        stroke.points.push(point);
+        update();
+    });
+    const finish = (event) => { if (stroke?.id === event.pointerId) stroke = null; };
+    canvas.addEventListener("pointerup", finish);
+    canvas.addEventListener("pointercancel", finish);
+    return {
+        loading: () => loading,
+        close: () => { version++; },
+        duration: () => overlay ? Math.max(1200, Math.min(8000, overlay.duration)) : 4000,
+        onPlay: (callback) => { toggle = callback; },
+        setPlaying: (active) => { play.textContent = active ? "Pause preview" : "Play preview"; },
+        hasEdit: () => Boolean(overlay || builtIn.checked || strokes.length || motion.checked),
+        saveAnimated: () => format.value === "gif",
+        paint(context, phase) {
+            const { width, height } = context.canvas, unit = Math.min(width, height);
+            if (overlay || builtIn.checked) {
+                context.save();
+                context.globalAlpha = Number(overlayOpacity.value) / 100;
+                if (overlay) {
+                    const scale = Math.min(width / overlay.width, height / overlay.height);
+                    const w = overlay.width * scale, h = overlay.height * scale;
+                    const frame = overlay.frames.find((item) => phase * overlay.duration < item.end) || overlay.frames.at(-1);
+                    context.drawImage(frame.canvas, (width - w) / 2, (height - h) / 2, w, h);
+                } else paintPhotoEditorSpiral(context, width / 2, height / 2, unit * .46, 4, phase, color.value);
+                context.restore();
+            }
+            if (motion.checked) paintPhotoEditorMotion(context, phase, Number(motionOpacity.value) / 100);
+            context.save();
+            context.globalAlpha = Number(drawOpacity.value) / 100;
+            for (const points of strokes) paintPhotoEditorStroke(context, points, phase, color.value);
+            context.restore();
+        }
+    };
+}
+
+function paintPhotoEditorSpiral(context, x, y, radius, turns, phase, color) {
+    context.save();
+    context.translate(x, y);
+    context.rotate(phase * 2 * Math.PI);
+    context.beginPath();
+    for (let step = 0; step <= 120; step++) {
+        const progress = step / 120, angle = progress * turns * 2 * Math.PI, ring = progress * radius;
+        context.lineTo(Math.cos(angle) * ring, Math.sin(angle) * ring);
+    }
+    context.strokeStyle = color;
+    context.lineWidth = Math.max(1, radius / 21);
+    context.lineCap = "round";
+    context.stroke();
+    context.restore();
+}
+
+function paintPhotoEditorStroke(context, points, phase, color) {
+    const { width, height } = context.canvas;
+    const radius = Math.max(3, Math.min(width, height) * .035);
+    context.save();
+    context.strokeStyle = color;
+    context.lineWidth = Math.max(1, radius / 5);
+    context.lineCap = "round";
+    const dash = radius / 2;
+    context.setLineDash([dash, dash]);
+    context.lineDashOffset = -phase * dash * 4;
+    context.beginPath();
+    for (const point of points) context.lineTo(point.x * width, point.y * height);
+    context.stroke();
+    context.setLineDash([]);
+    let previous = null;
+    for (const point of points) {
+        if (previous && Math.hypot((point.x - previous.x) * width, (point.y - previous.y) * height) < radius * 1.9) continue;
+        paintPhotoEditorSpiral(context, point.x * width, point.y * height, radius, 2, phase, color);
+        previous = point;
+    }
+    context.restore();
+}
+
+function paintPhotoEditorMotion(context, phase, opacity) {
+    const { width, height } = context.canvas;
+    const centerX = width / 2, centerY = height / 2, spacing = Math.min(width, height) / 12;
+    context.save();
+    context.globalAlpha = opacity;
+    context.strokeStyle = "#140b24";
+    context.lineWidth = spacing * .38;
+    for (let index = 0; index <= Math.ceil(Math.hypot(centerX, centerY) / spacing); index++) {
+        context.beginPath();
+        context.arc(centerX, centerY, spacing * (index + phase), 0, Math.PI * 2);
+        context.stroke();
+    }
+    context.globalAlpha = 1;
+    context.beginPath();
+    context.arc(centerX, centerY, Math.max(2, spacing * .08), 0, Math.PI * 2);
+    context.strokeStyle = "#16131b";
+    context.lineWidth = 2;
+    context.fillStyle = "#ffffff";
+    context.fill();
+    context.stroke();
+    context.restore();
+}
+
+function decodePhotoEditorGifIndices(data, minimumBits, length) {
+    if (minimumBits < 2 || minimumBits > 8) throw new Error("Unsupported GIF color table.");
+    const clear = 1 << minimumBits, end = clear + 1;
+    const prefixes = new Uint16Array(4096), suffixes = new Uint8Array(4096), stack = new Uint8Array(4097);
+    const pixels = new Uint8Array(length);
+    let width = minimumBits + 1, next = end + 1, previous = -1, first = 0, accumulator = 0, bits = 0, cursor = 0, written = 0;
+    while (written < length) {
+        while (bits < width && cursor < data.length) {
+            accumulator |= data[cursor++] << bits;
+            bits += 8;
+        }
+        if (bits < width) break;
+        const code = accumulator & ((1 << width) - 1);
+        accumulator >>>= width;
+        bits -= width;
+        if (code === clear) {
+            width = minimumBits + 1;
+            next = end + 1;
+            previous = -1;
+            continue;
+        }
+        if (code === end) break;
+        if (code > next || (code === next && previous < 0)) throw new Error("The GIF contains an invalid image frame.");
+        let literal = code, size = 0;
+        if (literal === next) {
+            stack[size++] = first;
+            literal = previous;
+        }
+        while (literal >= clear) {
+            if (literal <= end || size >= 4096) throw new Error("The GIF contains an invalid color code.");
+            stack[size++] = suffixes[literal];
+            literal = prefixes[literal];
+        }
+        first = literal;
+        stack[size++] = first;
+        while (size && written < length) pixels[written++] = stack[--size];
+        if (previous >= 0 && next < 4096) {
+            prefixes[next] = previous;
+            suffixes[next++] = first;
+            if (next === 1 << width && width < 12) width++;
+        }
+        previous = code;
+    }
+    if (written !== length) throw new Error("The GIF has an incomplete image frame.");
+    return pixels;
+}
+
+async function decodePhotoEditorGIF(file) {
+    if (file.size > MAX_LOCAL_IMAGE_BYTES) throw new Error("Choose a GIF under 25 MB.");
+    const data = new Uint8Array(await file.arrayBuffer());
+    const signature = String.fromCharCode(...data.subarray(0, 6));
+    if (!(signature === "GIF87a" || signature === "GIF89a")) throw new Error("Choose a valid GIF file.");
+    let offset = 6;
+    const byte = () => {
+        if (offset >= data.length) throw new Error("The GIF ended unexpectedly.");
+        return data[offset++];
+    };
+    const word = () => byte() | (byte() << 8);
+    const colors = (flags) => {
+        const size = 3 * (2 << (flags & 7)), start = offset;
+        offset += size;
+        if (offset > data.length) throw new Error("The GIF color table is incomplete.");
+        return data.subarray(start, offset);
+    };
+    const blocks = (collect = false) => {
+        const parts = [];
+        let total = 0;
+        for (let size = byte(); size; size = byte()) {
+            if (offset + size > data.length) throw new Error("The GIF data is incomplete.");
+            if (collect) parts.push(data.subarray(offset, offset + size));
+            offset += size;
+            total += size;
+        }
+        const joined = new Uint8Array(collect ? total : 0);
+        let position = 0;
+        for (const part of parts) {
+            joined.set(part, position);
+            position += part.length;
+        }
+        return joined;
+    };
+
+    const width = word(), height = word(), flags = byte(), backgroundIndex = byte();
+    byte();
+    if (!width || !height || width * height > 4_000_000) throw new Error("Choose a smaller overlay GIF.");
+    const palette = flags & 128 ? colors(flags) : null;
+    const source = document.createElement("canvas"), tile = document.createElement("canvas");
+    source.width = width;
+    source.height = height;
+    const context = source.getContext("2d", { willReadFrequently: true }), tileContext = tile.getContext("2d");
+    const scale = Math.min(1, 384 / Math.max(width, height));
+    const frames = [];
+    let duration = 0, frameIndex = 0, sampleEvery = 1, decodedPixels = 0;
+    let disposal = 0, delay = 100, transparent = -1;
+    const background = palette?.length > backgroundIndex * 3 + 2
+        ? `rgb(${palette[backgroundIndex * 3]},${palette[backgroundIndex * 3 + 1]},${palette[backgroundIndex * 3 + 2]})`
+        : null;
+
+    while (offset < data.length) {
+        const block = byte();
+        if (block === 59) break;
+        if (block === 33) {
+            if (byte() !== 249) { blocks(); continue; }
+            if (byte() !== 4) throw new Error("The GIF has an invalid frame setting.");
+            const options = byte();
+            disposal = (options >> 2) & 7;
+            delay = Math.max(20, word() * 10 || 100);
+            const transparentIndex = byte();
+            transparent = options & 1 ? transparentIndex : -1;
+            if (byte() !== 0) throw new Error("The GIF has an invalid frame setting.");
+            continue;
+        }
+        if (block !== 44) throw new Error("The GIF contains an unsupported block.");
+        const x = word(), y = word(), w = word(), h = word(), options = byte();
+        decodedPixels += w * h;
+        if (!w || !h || w * h > 4_000_000 || decodedPixels > 100_000_000) throw new Error("Choose a shorter or smaller overlay GIF.");
+        const framePalette = options & 128 ? colors(options) : palette, minimumBits = byte();
+        if (!framePalette) throw new Error("The GIF has no color table.");
+        const indices = decodePhotoEditorGifIndices(blocks(true), minimumBits, w * h);
+        const pixels = tileContext.createImageData(w, h);
+        let position = 0;
+        const rows = options & 64 ? [[0, 8], [4, 8], [2, 4], [1, 2]] : [[0, 1]];
+        for (const [start, step] of rows) {
+            for (let row = start; row < h; row += step) {
+                for (let column = 0; column < w; column++) {
+                    const index = indices[position++];
+                    if (index === transparent || index * 3 + 2 >= framePalette.length) continue;
+                    const target = (row * w + column) * 4, color = index * 3;
+                    pixels.data[target] = framePalette[color];
+                    pixels.data[target + 1] = framePalette[color + 1];
+                    pixels.data[target + 2] = framePalette[color + 2];
+                    pixels.data[target + 3] = 255;
+                }
+            }
+        }
+        if (!frameIndex && transparent < 0 && background) {
+            context.fillStyle = background;
+            context.fillRect(0, 0, width, height);
+        }
+        const before = disposal === 3 ? context.getImageData(0, 0, width, height) : null;
+        tile.width = w;
+        tile.height = h;
+        tileContext.putImageData(pixels, 0, 0);
+        context.drawImage(tile, x, y);
+        duration += delay;
+        if (frameIndex % sampleEvery === 0) {
+            const frame = document.createElement("canvas");
+            frame.width = Math.max(1, Math.round(width * scale));
+            frame.height = Math.max(1, Math.round(height * scale));
+            frame.getContext("2d").drawImage(source, 0, 0, frame.width, frame.height);
+            frames.push({ canvas: frame, end: duration });
+            if (frames.length > 72) {
+                for (let index = 1; index < frames.length; index += 2) frames[index - 1].end = frames[index].end;
+                const sampled = frames.filter((_, index) => index % 2 === 0);
+                frames.splice(0, frames.length, ...sampled);
+                sampleEvery *= 2;
+            }
+        } else frames.at(-1).end = duration;
+
+        if (before) context.putImageData(before, 0, 0);
+        else if (disposal === 2) {
+            context.clearRect(x, y, w, h);
+            if (transparent < 0 && background) {
+                context.fillStyle = background;
+                context.fillRect(x, y, w, h);
+            }
+        }
+        frameIndex++;
+        disposal = 0;
+        delay = 100;
+        transparent = -1;
+        if (frameIndex % 8 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    if (!frames.length) throw new Error("The GIF contains no readable images.");
+    return { width, height, duration, frames };
+}
+
+function photoEditorGifWord(value) {
+    return [value & 255, (value >> 8) & 255];
+}
+
+function encodePhotoEditorGifFrame(pixels) {
+    // Keep codes at nine bits by clearing before the decoder's dictionary grows.
+    const pixelCount = pixels.length / 4, interval = 240;
+    const bytes = new Uint8Array(Math.ceil((pixelCount + Math.ceil(pixelCount / interval) + 1) * 9 / 8));
+    let accumulator = 0, bits = 0, length = 0;
+    const emit = (code) => {
+        accumulator |= code << bits;
+        bits += 9;
+        while (bits >= 8) {
+            bytes[length++] = accumulator & 255;
+            accumulator >>>= 8;
+            bits -= 8;
+        }
+    };
+    for (let index = 0; index < pixelCount; index++) {
+        if (index % interval === 0) emit(256);
+        const offset = index * 4;
+        emit((pixels[offset] & 224) | ((pixels[offset + 1] & 224) >> 3) | (pixels[offset + 2] >> 6));
+    }
+    emit(257);
+    if (bits) bytes[length++] = accumulator & 255;
+    const blocks = new Uint8Array(length + Math.ceil(length / 255) + 1);
+    let input = 0, output = 0;
+    while (input < length) {
+        const size = Math.min(255, length - input);
+        blocks[output++] = size;
+        blocks.set(bytes.subarray(input, input + size), output);
+        input += size;
+        output += size;
+    }
+    return blocks;
+}
+
+async function encodePhotoEditorGIF(context, duration, draw) {
+    const { width, height } = context.canvas;
+    const header = Uint8Array.of(71, 73, 70, 56, 57, 97, ...photoEditorGifWord(width), ...photoEditorGifWord(height), 247, 0, 0);
+    const palette = new Uint8Array(256 * 3);
+    for (let index = 0; index < 256; index++) {
+        palette[index * 3] = Math.round((index >> 5) * 255 / 7);
+        palette[index * 3 + 1] = Math.round(((index >> 2) & 7) * 255 / 7);
+        palette[index * 3 + 2] = (index & 3) * 85;
+    }
+    const loop = Uint8Array.of(33, 255, 11, 78, 69, 84, 83, 67, 65, 80, 69, 50, 46, 48, 3, 1, 0, 0, 0);
+    const parts = [header, palette, loop];
+    // Fit the export under the workspace's upload-size limit even for long overlays.
+    const maxFrames = Math.floor(22_000_000 / (width * height * 1.15));
+    const count = Math.max(2, Math.min(Math.round(duration * .012), maxFrames));
+    const delay = Math.max(2, Math.round(duration / count / 10));
+    for (let index = 0; index < count; index++) {
+        draw(context, index / count);
+        parts.push(Uint8Array.of(33, 249, 4, 4, ...photoEditorGifWord(delay), 0, 0));
+        parts.push(Uint8Array.of(44, 0, 0, 0, 0, ...photoEditorGifWord(width), ...photoEditorGifWord(height), 0, 8));
+        parts.push(encodePhotoEditorGifFrame(context.getImageData(0, 0, width, height).data));
+        if (index % 4 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    parts.push(Uint8Array.of(59));
+    return new Blob(parts, { type: "image/gif" });
 }
 
 async function getOrCreateCensoredChannel(sourceChannelId) {
@@ -3035,9 +3774,19 @@ function renderDraftRankingsChannel() {
     els.messages.appendChild(page);
 }
 
+function isSavedBracketPhoto(attachment, channel) {
+    return normalizeChannelName(channel?.name) === "tournament-brackets"
+        || attachment?.kind === "tournament-bracket"
+        || /^tournament-bracket-\d{4}-\d{2}-\d{2}\.png$/i.test(attachment?.name || "");
+}
+
+function isSavedBracketRef(ref) {
+    return Boolean(ref && isSavedBracketPhoto(findAttachment(ref), getChannelById(ref.channelId)));
+}
+
 function getThisOrThatCandidates() {
     return getExhibitPhotoCandidates(getActiveServer())
-        .filter((candidate) => findAttachment(candidate.ref));
+        .filter(({ attachment, ref }) => !isSavedBracketPhoto(attachment, getChannelById(ref.channelId)) && findAttachment(ref));
 }
 
 function chooseThisOrThatPair(winnerStays = null) {
@@ -4340,7 +5089,8 @@ async function resumeSavedAuction(serverId) {
     const bidders = session.bidders.map((bidder) => current.get(bidder.id) || bidder);
     const next = structuredClone(session);
     const groups = next.sequence.map((_, index) => auctionLotRefs(next, index));
-    const keptLots = groups.filter((refs, index) => index < next.index || !refs.some((ref) => flamingHeartForPhoto(ref)));
+    await ensureAuctionPhotoRefsLoaded([...groups.flat(), ...bidders.map((bidder) => bidder.avatarRef).filter(Boolean)]);
+    const keptLots = groups.filter((refs, index) => index < next.index || !refs.some((ref) => flamingHeartForPhoto(ref) || isSavedBracketRef(ref)));
     const removedLots = keptLots.length !== groups.length;
     if (removedLots) {
         next.sequence = keptLots.map((refs) => refs[0]);
@@ -4353,7 +5103,6 @@ async function resumeSavedAuction(serverId) {
             next.openLot = null;
         }
     }
-    await ensureAuctionPhotoRefsLoaded([...keptLots.flat(), ...bidders.map((bidder) => bidder.avatarRef).filter(Boolean)]);
     if (getActiveServer()?.id !== serverId || state.activeView.type !== "blindAuction") return;
     // Keep existing bids when their lot is still present. A replacement lot starts with fresh bidding.
     const biddingMode = ["open", "dutch"].includes(session.biddingMode) ? session.biddingMode : "sealed";
@@ -4369,7 +5118,7 @@ async function resumeSavedAuction(serverId) {
             return { auctionSessions: sessions };
         });
         if (!next.sequence.length) {
-            alert("This auction had no lots left after removing Flaming Heart photos. Your balances are saved.");
+            alert("This auction had no eligible lots left after filtering the saved draw. Your balances are saved.");
             renderMessages();
             return;
         }
@@ -4484,6 +5233,10 @@ function getBlackHeartPodium(ownerId) {
     const owned = new Set(getAuctionOwnership().filter((item) => item.ownerId === ownerId).map((item) => auctionPhotoKey(item.ref)));
     return (state.structure.settings.auctionBlackHearts || []).filter((heart) => !heart.seasonEndedAt && ((heart.serverId === getActiveServer()?.id && heart.bidderId === ownerId) || owned.has(auctionPhotoKey(heart.ref))));
 }
+function isHeartZonePopupEnabled() {
+    return state.structure.settings.auctionHeartZonePopup !== false;
+}
+
 let auctionFlamingPhotoIndex = { records: null, active: new Map(), marked: new Set() };
 function getAuctionFlamingPhotoIndex() {
     const records = state.structure.settings.auctionFlamingHearts;
@@ -4569,7 +5322,7 @@ async function loadFlamingHeartGallery() {
                 catch (error) { console.warn("Could not check a channel for Flaming Heart photos:", error); continue; }
                 for (const message of messages) {
                     for (const attachment of message.attachments || []) {
-                        if (!attachment.type?.startsWith("image/") || !shouldShowAttachment(attachment)) continue;
+                        if (!attachment.type?.startsWith("image/") || !shouldShowAttachment(attachment) || isSavedBracketPhoto(attachment, channel)) continue;
                         const ref = { channelId: channel.id, messageId: message.id, attachmentId: attachment.id };
                         const key = auctionPhotoKey(ref);
                         if (seen.has(key)) continue;
@@ -4854,11 +5607,11 @@ function watchWorkspaceHeartPhoto(image, attachment, { ref, reveal } = {}) {
 }
 
 function scheduleVisibleHeartZone() {
-    if (heartZoneCheck || state.flamingHeartZone || state.flamingRewardDialog || !state.isUnlocked) return;
+    if (!isHeartZonePopupEnabled() || heartZoneCheck || state.flamingHeartZone || state.flamingRewardDialog || !state.isUnlocked) return;
     heartZoneCheck = true;
     requestAnimationFrame(() => {
         heartZoneCheck = false;
-        if (state.flamingHeartZone || state.flamingRewardDialog || !state.isUnlocked || document.querySelector("dialog[open], .imageViewer")) return;
+        if (!isHeartZonePopupEnabled() || state.flamingHeartZone || state.flamingRewardDialog || !state.isUnlocked || document.querySelector("dialog[open], .imageViewer")) return;
         for (const [image, data] of visibleFlamingPhotos) {
             if (!image.isConnected || data.view !== state.activeView || reactedFlamingReveals.get(data.reveal)?.has(data.heart.id)) {
                 stopWatchingFlamingPhoto(image);
@@ -5625,7 +6378,7 @@ function saveAuctionChanges(changes, options = {}) {
 function buildNuclearAuctionResetPatch(settings) {
     const patch = {};
     Object.entries(settings || {}).forEach(([key, value]) => { if (!key.startsWith("auction") || key === "auctionFreshStartVersion") return; patch[key] = Array.isArray(value) ? [] : value && typeof value === "object" ? {} : typeof value === "boolean" ? false : typeof value === "number" ? 0 : typeof value === "string" ? "" : null; });
-    Object.assign(patch, { auctionBidders: [], auctionArchivedBidders: [], auctionOwnership: [], auctionHistory: [], auctionTrades: [], auctionMarketProposals: [], auctionConsignments: [], auctionOwnershipEvents: [], auctionDinnerHistory: [], auctionExhibitionHistory: [], auctionMilestones: [], auctionSeasonCompletions: [], auctionBlackHearts: [], auctionFlamingHearts: [], auctionFlamingRewards: [], auctionFlamingReactions: {}, auctionValueHistory: [], auctionBalances: {}, auctionSessions: {}, auctionRelationshipOverrides: {}, auctionScrapbookEdits: {}, auctionSeasonSizes: {}, auctionEconomy: {}, auctionPersonalitySettings: {}, auctionConsignment: {}, auctionRosterTopCount: 25, allowAuctionBotTrades: false, showAuctionOwners: true, auctionFreshStartVersion: 127 });
+    Object.assign(patch, { auctionBidders: [], auctionArchivedBidders: [], auctionOwnership: [], auctionHistory: [], auctionTrades: [], auctionMarketProposals: [], auctionConsignments: [], auctionOwnershipEvents: [], auctionDinnerHistory: [], auctionExhibitionHistory: [], auctionMilestones: [], auctionSeasonCompletions: [], auctionBlackHearts: [], auctionFlamingHearts: [], auctionFlamingRewards: [], auctionFlamingReactions: {}, auctionValueHistory: [], auctionBalances: {}, auctionSessions: {}, auctionRelationshipOverrides: {}, auctionScrapbookEdits: {}, auctionSeasonSizes: {}, auctionEconomy: {}, auctionPersonalitySettings: {}, auctionConsignment: {}, auctionRosterTopCount: 25, auctionHeartZonePopup: DEFAULT_STRUCTURE.settings.auctionHeartZonePopup, allowAuctionBotTrades: false, showAuctionOwners: true, auctionFreshStartVersion: 127 });
     return patch;
 }
 async function nuclearResetAuctionData() {
@@ -5849,7 +6602,7 @@ function createOpenAuctionLot(game) {
     return lot;
 }
 function canBidOnAuctionLot(game, refs = auctionLotRefs(game)) {
-    if (refs.some((ref) => flamingHeartForPhoto(ref))) return false;
+    if (refs.some((ref) => flamingHeartForPhoto(ref) || isSavedBracketRef(ref))) return false;
     return auctionRoundType(game) === "choice" ? refs.some((ref) => findAttachment(ref)) : refs.length > 0 && refs.every((ref) => findAttachment(ref));
 }
 function auctionBotRaiseIncrement(required) { return required >= 10 ? Math.max(1, Math.floor(required * .08)) : 0; }
@@ -6065,7 +6818,7 @@ function getSecondChanceAuctionRefs(game) {
         const key = auctionPhotoKey(ref);
         if (!ref || seen.has(key) || held.has(key)) return false;
         const attachment = findAttachment(ref), channelId = state.relocatedMessages.get(ref.messageId)?.channelId || ref.channelId;
-        if (!attachment || !shouldShowAttachment(attachment) || getChannelServer(channelId)?.id !== game.serverId || getChannelById(channelId)?.hidden || getChannelCategory(channelId)?.hidden) return false;
+        if (!attachment || !shouldShowAttachment(attachment) || isSavedBracketPhoto(attachment, getChannelById(channelId)) || getChannelServer(channelId)?.id !== game.serverId || getChannelById(channelId)?.hidden || getChannelCategory(channelId)?.hidden) return false;
         seen.add(key);
         return true;
     });
@@ -6514,7 +7267,7 @@ async function samplePersonalityGamePhotos(server, perChannel = 16, allowedChann
     const output = [];
     for (const channel of allChannels(server).filter((item) => (!allowedChannelIds || allowedChannelIds.has(item.id)) && !item.hidden && !getChannelCategory(item.id)?.hidden)) {
         const sample = []; let seen = 0;
-        const inspect = (message) => { if (!message?.id) return; (message.attachments || []).forEach((attachment) => { const type = attachment?.type || attachment?.blob?.type || (String(attachment?.dataUrl || "").startsWith("data:image/") ? "image/legacy" : ""); if (!attachment?.id || !type.startsWith("image/") || !shouldShowAttachment(attachment)) return; seen += 1; const candidate = { ref: { channelId: channel.id, messageId: message.id, attachmentId: attachment.id }, message: { tags: message.tags || [], reactions: message.reactions || [] } }; if (sample.length < perChannel) sample.push(candidate); else { const index = Math.floor(Math.random() * seen); if (index < perChannel) sample[index] = candidate; } }); };
+        const inspect = (message) => { if (!message?.id) return; (message.attachments || []).forEach((attachment) => { const type = attachment?.type || attachment?.blob?.type || (String(attachment?.dataUrl || "").startsWith("data:image/") ? "image/legacy" : ""); if (!attachment?.id || !type.startsWith("image/") || !shouldShowAttachment(attachment) || isSavedBracketPhoto(attachment, channel)) return; seen += 1; const candidate = { ref: { channelId: channel.id, messageId: message.id, attachmentId: attachment.id }, message: { tags: message.tags || [], reactions: message.reactions || [] } }; if (sample.length < perChannel) sample.push(candidate); else { const index = Math.floor(Math.random() * seen); if (index < perChannel) sample[index] = candidate; } }); };
         try {
             if (db.objectStoreNames.contains("messageItems")) await new Promise((resolve, reject) => { const tx = db.transaction("messageItems", "readonly"), store = tx.objectStore("messageItems"), indexed = store.indexNames.contains("channel"), request = indexed ? store.index("channel").openCursor(IDBKeyRange.only(channel.id)) : store.openCursor(); request.onsuccess = () => { const cursor = request.result; if (!cursor) { resolve(); return; } if (indexed || cursor.value.channel === channel.id) inspect(cursor.value.message); cursor.continue(); }; request.onerror = () => reject(request.error); tx.onabort = () => reject(tx.error || new Error("Could not read local photos")); });
             else (await getLegacyChannelMessages(channel.id)).forEach(inspect);
@@ -8115,7 +8868,7 @@ async function saveTournamentBracketPicture(game, button) {
         let server = getActiveServer(), channel = allChannels(server).find((item) => normalizeChannelName(item.name) === "tournament-brackets");
         if (!channel) { const next = structuredClone(state.structure), nextServer = next.servers.find((item) => item.id === serverId), category = nextServer?.categories.find((item) => item.isDraftGalleryCategory) || nextServer?.categories[0]; if (!category) throw new Error("No folder is available for the bracket channel."); channel = { id: uniqueId("channel", "tournament-brackets"), name: "tournament-brackets", hidden: false }; category.channels.push(channel); await saveStructure(next); state.structure = next; server = getActiveServer(); renderChannels(); }
         if (channel.isTournamentRankingsChannel || channel.isDraftRankingsChannel || channel.isMuseumExhibitsChannel || channel.isHallOfFameChannel || channel.isThisOrThatRankingsChannel || channel.isHolisticRankingsChannel) throw new Error("The existing #tournament-brackets is a special view, not a message channel. Rename it or create a normal channel first.");
-        const attachment = { id: crypto.randomUUID(), name: `tournament-bracket-${new Date().toISOString().slice(0, 10)}.png`, type: "image/png", size: blob.size, blob }, message = createMessage(`Tournament bracket · ${(game.initialBracket || []).length} photos`, [attachment]); await saveChannelMessage(channel.id, message);
+        const attachment = { id: crypto.randomUUID(), name: `tournament-bracket-${new Date().toISOString().slice(0, 10)}.png`, type: "image/png", size: blob.size, blob, kind: "tournament-bracket" }, message = createMessage(`Tournament bracket · ${(game.initialBracket || []).length} photos`, [attachment]); await saveChannelMessage(channel.id, message);
         if (state.messagesByChannel.has(channel.id)) state.messagesByChannel.set(channel.id, [...state.messagesByChannel.get(channel.id), message]); state.channelMessageCounts.delete(channel.id); refreshStorageEstimate(); button.textContent = "Saved to #tournament-brackets"; alert(missing ? `Saved locally. ${missing} photo thumbnail(s) were unavailable and shown as placeholders.` : "Bracket image saved locally to #tournament-brackets.");
     } catch (error) { console.error("Could not save bracket image:", error); alert(error.message || "Could not save the bracket image. Your tournament and photos were not changed."); }
     finally { state.savingTournamentBracket = false; button.disabled = false; if (button.textContent === "Creating bracket image…") button.textContent = oldText; }
@@ -10894,7 +11647,7 @@ function getRouletteCandidatesByChannel() {
     const candidates = new Map();
     getServerEntries().forEach((entry) => {
         const images = (entry.message.attachments || [])
-            .filter((attachment) => attachment.type?.startsWith("image/") && shouldShowAttachment(attachment))
+            .filter((attachment) => attachment.type?.startsWith("image/") && shouldShowAttachment(attachment) && !isSavedBracketPhoto(attachment, getChannelById(entry.channelId)))
             .map((attachment) => ({
                 ref: { channelId: entry.channelId, messageId: entry.message.id, attachmentId: attachment.id }
             }));
@@ -11115,7 +11868,7 @@ async function getImageDraftCandidatesForChannels(channels) {
     return channels.flatMap((channel) => (
         (state.messagesByChannel.get(channel.id) || []).flatMap((message) => (
             (message.attachments || [])
-                .filter((attachment) => attachment.type?.startsWith("image/") && shouldShowAttachment(attachment))
+                .filter((attachment) => attachment.type?.startsWith("image/") && shouldShowAttachment(attachment) && !isSavedBracketPhoto(attachment, channel))
                 .map((attachment) => ({
                     ref: { channelId: channel.id, messageId: message.id, attachmentId: attachment.id },
                     label: attachment.note || attachment.name || "Local image",
@@ -12675,7 +13428,7 @@ function renderRandomZoom() {
 function drawRandomZoom() {
     const candidates = getServerEntries().flatMap((entry) => (
         (entry.message.attachments || [])
-            .filter((attachment) => attachment.type?.startsWith("image/") && shouldShowAttachment(attachment))
+            .filter((attachment) => attachment.type?.startsWith("image/") && shouldShowAttachment(attachment) && !isSavedBracketPhoto(attachment, getChannelById(entry.channelId)))
             .map((attachment) => ({
                 ref: { channelId: entry.channelId, messageId: entry.message.id, attachmentId: attachment.id }
             }))
@@ -12724,7 +13477,7 @@ function drawChannelQuizQuestion() {
     getServerEntries().forEach((entry) => {
         if (allowed && !allowed.has(entry.channelId)) return;
         const images = (entry.message.attachments || [])
-            .filter((attachment) => attachment.type?.startsWith("image/") && shouldShowAttachment(attachment))
+            .filter((attachment) => attachment.type?.startsWith("image/") && shouldShowAttachment(attachment) && !isSavedBracketPhoto(attachment, getChannelById(entry.channelId)))
             .map((attachment) => ({ ref: { channelId: entry.channelId, messageId: entry.message.id, attachmentId: attachment.id } }));
         if (images.length === 0) return;
         candidatesByChannel.set(entry.channelId, [...(candidatesByChannel.get(entry.channelId) || []), ...images]);
@@ -13774,6 +14527,25 @@ function renderSettingsPage(auctionOnly = false) {
         catch (error) { console.error(error); ownerToggle.checked = !value; alert("Could not save this setting locally."); }
         finally { ownerToggle.disabled = false; }
     });
+    const heartZoneLabel = document.createElement("label"), heartZoneToggle = document.createElement("input");
+    heartZoneToggle.type = "checkbox";
+    heartZoneToggle.checked = isHeartZonePopupEnabled();
+    heartZoneLabel.append(heartZoneToggle, document.createTextNode(" Automatically open Heart Zone for Flaming Hearts"));
+    heartZoneToggle.addEventListener("change", async () => {
+        const enabled = heartZoneToggle.checked;
+        heartZoneToggle.disabled = true;
+        try {
+            await saveAuctionChanges({ auctionHeartZonePopup: enabled });
+            if (enabled) scheduleVisibleHeartZone();
+            else state.flamingHeartZone?.close();
+        } catch (error) {
+            console.error("Could not save the Heart Zone setting:", error);
+            heartZoneToggle.checked = isHeartZonePopupEnabled();
+            alert(auctionSaveErrorMessage(error));
+        } finally {
+            heartZoneToggle.disabled = false;
+        }
+    });
     const tradeLabel = document.createElement("label"); const tradeToggle = document.createElement("input"); tradeToggle.type = "checkbox"; tradeToggle.checked = Boolean(state.structure.settings.allowAuctionBotTrades);
     tradeLabel.append(tradeToggle, document.createTextNode(" Allow suggested trades between bidders (always requires your approval)"));
     tradeToggle.addEventListener("change", async () => { const value = tradeToggle.checked; tradeToggle.disabled = true; try { await saveAuctionChanges({ allowAuctionBotTrades: value }); } catch (error) { console.error(error); tradeToggle.checked = !value; alert("Could not save this setting locally."); } finally { tradeToggle.disabled = false; } });
@@ -13812,7 +14584,7 @@ function renderSettingsPage(auctionOnly = false) {
     const resetButton = document.createElement("button"); resetButton.type = "button"; resetButton.textContent = "Reset auctions in all workspaces…";
     resetButton.addEventListener("click", async () => { if (!confirm("Reset auction data in ALL workspaces? This releases all auction ownership, clears balances and unfinished auctions, and expires pending trades. Original photos, profiles and completed history remain. Restore from a backup to undo.")) return; resetButton.disabled = true; try { if (await resetAllAuctionData()) { resetButton.textContent = "Auction data reset"; renderChannels(); } } catch (error) { console.error("Could not reset auctions:", error); alert("The reset could not be saved. Auction data was not changed."); } finally { resetButton.disabled = false; } }); resetSection.appendChild(resetButton);
     const nuclear = document.createElement("details"), nuclearTitle = document.createElement("summary"), nuclearHelp = document.createElement("p"); nuclear.className = "auctionNuclearReset"; nuclearTitle.textContent = "Testing: complete auction reset"; nuclearHelp.textContent = "Danger: permanently removes ALL auction personalities (including archived ones), balances, ownership, trades, auction and dinner history, relationships, scrapbook edits, seasons, listings and unfinished sessions across EVERY server, and restores auction settings to defaults. Original channel photos, messages, other games and their statistics remain. This cannot be undone without an earlier backup."; const nuclearButton = document.createElement("button"); nuclearButton.type = "button"; nuclearButton.textContent = "Completely reset all auction data…"; nuclearButton.addEventListener("click", async () => { if (!confirm("Permanently reset auction data in EVERY server? This deletes all personalities, balances, auction ownership and auction history. Original channel photos and non-auction data remain. An earlier backup is required to undo this.")) return; if (prompt('To confirm, type RESET AUCTIONS exactly:') !== "RESET AUCTIONS") return; nuclearButton.disabled = true; let completed = false; try { completed = await nuclearResetAuctionData(); } catch (error) { console.error("Complete auction reset failed:", error); alert(error?.name === "Error" && error.message ? error.message : auctionSaveErrorMessage(error)); } finally { nuclearButton.disabled = false; } if (completed) { try { renderChannels(); if (["auctionSettings", "settings"].includes(state.activeView.type)) renderMessages(); else render(); } catch (error) { console.error("Auction reset completed but page refresh failed:", error); alert("Auction data was reset. Reopen Auction settings to refresh the display."); } } }); nuclear.append(nuclearTitle, nuclearHelp, nuclearButton); resetSection.appendChild(nuclear);
-    auctionSettings.append(auctionTitle, ownerLabel, economyFields, economyHelp, economySave, displayFields, displaySave, consignmentSection, personalityHeading, director, resetSection); page.appendChild(auctionSettings);
+    auctionSettings.append(auctionTitle, ownerLabel, heartZoneLabel, economyFields, economyHelp, economySave, displayFields, displaySave, consignmentSection, personalityHeading, director, resetSection); page.appendChild(auctionSettings);
     if (auctionOnly) { els.messages.appendChild(page); return; }
 
     const backup = document.createElement("section");
@@ -18697,7 +19469,7 @@ async function createRandomPhotoArray() {
     await ensureServerMessagesLoaded();
     const candidates = getServerEntries().flatMap((entry) => (
         (entry.message.attachments || [])
-            .filter((attachment) => attachment.type?.startsWith("image/") && shouldShowAttachment(attachment))
+            .filter((attachment) => attachment.type?.startsWith("image/") && shouldShowAttachment(attachment) && !isSavedBracketPhoto(attachment, getChannelById(entry.channelId)))
             .map((attachment) => ({ channelId: entry.channelId, message: entry.message, attachment }))
     ));
 
@@ -19770,7 +20542,18 @@ function openImageViewer(attachment, altText = "Local photo", items = null, init
     const history = document.createElement("button");
     history.type = "button"; history.textContent = "Photo history";
     history.addEventListener("click", () => { if (gallery[index].ref) openAuctionPhotoHistory(gallery[index].ref); });
-    controls.append(close, previous, next, zoomOut, zoomIn, history, count);
+    const edit = (label, mode) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = label;
+        button.addEventListener("click", () => {
+            const { attachment, ref } = gallery[index];
+            dismiss();
+            openPhotoCopyEditor(mode, attachment, ref);
+        });
+        return button;
+    };
+    controls.append(close, previous, next, zoomOut, zoomIn, history, edit("Hypno", "hypno"), edit("Caption", "captioned"), count);
     let startX = 0; let startY = 0; let startPanX = 0; let startPanY = 0;
     let pinchDistance = 0; let pinchZoom = 1; let usedPinch = false;
     const pointers = new Map();
