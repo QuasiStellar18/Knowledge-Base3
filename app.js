@@ -83,7 +83,7 @@ const UNLOCK_SESSION_KEY = "knowledgeDiscordUnlocked";
 const MAX_LOCAL_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_LOCAL_IMAGES_PER_SEND = 12;
 const IMAGE_DRAFT_WHEEL_SPIN_MS = 1800;
-const APP_BUILD_VERSION = "195";
+const APP_BUILD_VERSION = "198";
 const AUCTION_BLACK_HEART = "🖤";
 const AUCTION_BLACK_HEART_BASE_CENTS = 1200;
 const AUCTION_BLACK_HEART_CASH_PER_LOT = 1;
@@ -452,6 +452,8 @@ async function unlockWorkspace(event) {
 }
 
 function lockWorkspace() {
+    document.querySelectorAll(".uiDialog").forEach(d=>d.close());
+    document.querySelector(".uiNotice")?.remove();
     stopPunishmentChallenge();
     stopAuctionDinner();
     stopAuctionSlideshow(false);
@@ -461,7 +463,7 @@ function lockWorkspace() {
     stopMetronome();
     stopRandomZoomSlideshow();
     stopRouletteSlideshow({ restoreMetronome: false, render: false });
-    document.querySelectorAll(".rouletteCardRound[open], .rouletteCardEditor[open]").forEach((dialog) => dialog.close());
+    document.querySelectorAll(".rouletteCardRound[open], .photoCopyEditor[open]").forEach((dialog) => dialog.close());
     stopImageDraftSlideshow({ restoreMetronome: false, render: false });
     clearImageDraftWheelTimer();
     stopImageDraftWinnerStay({ render: false });
@@ -852,6 +854,7 @@ function allChannels(server = getActiveServer()) {
 }
 
 function render() {
+    document.body.classList.toggle("newNewUI",newerUI());
     document.body.classList.toggle("focusMode", state.focusMode);
     document.body.classList.toggle("auction-club", state.structure?.settings?.auctionClubTheme !== false);
     renderServers();
@@ -859,6 +862,7 @@ function render() {
     renderHeader();
     renderMessages();
     renderComposer();
+    uiHeader();
     renderUtilityPanel();
 }
 
@@ -920,6 +924,7 @@ function renderChannels() {
         return;
     }
 
+    if (newerUI() && state.isUnlocked) els.channels.append(uiNav());
     els.channels.appendChild(renderSpecialViews());
     if (!server.isAdventureServer) {
         els.channels.appendChild(renderGamesViews());
@@ -1096,7 +1101,15 @@ function renderHiddenChannels(category, channels) {
 function renderSpecialViews() {
     const group = document.createElement("section");
     group.className = "category";
-    group.appendChild(staticCategoryHeader("Workspace"));
+    if (newerUI()) {
+        const button = photoEditorButton(uiPrefs().collapsed ? "› Workspace" : "⌄ Workspace", async () => {
+            await uiSave({collapsed:!uiPrefs().collapsed});
+            renderChannels();
+        });
+        button.className = "categoryHeader";
+        group.append(button);
+        if (uiPrefs().collapsed) return group;
+    } else group.appendChild(staticCategoryHeader("Workspace"));
     group.appendChild(renderSmartChannelRow({ id: "audio-library", type: "audioLibrary", label: "audio library", prefix: "♫", title: "Browse tracks and organize albums" }));
     group.appendChild(renderSmartChannelRow({ id: "audio-settings", type: "audioSettings", label: "audio settings", prefix: "⚙", title: "Unlock audio and manage playback" }));
     group.appendChild(renderSmartChannelRow({
@@ -1120,6 +1133,10 @@ function renderSpecialViews() {
         prefix: "!",
         title: "Organization settings"
     }));
+    if(!getActiveServer()?.isAdventureServer) {
+        for(const [type,[label,title]] of Object.entries(personalViews))
+            group.appendChild(renderSmartChannelRow({id:type,type,label,title,prefix:({discovery:"✧",challenges:"✓",personal:"↗"})[type]}));
+    }
     group.appendChild(renderSmartChannelRow({
         id: "stats",
         type: "stats",
@@ -1323,6 +1340,12 @@ function renderChannelRow(channel) {
 
 async function openView(type, id) {
     const viewChanged = state.activeView.type !== type || state.activeView.id !== id;
+    if (newerUI() && viewChanged && state.activeView.type==="channel") {
+        const top=els.messages.getBoundingClientRect().top;
+        const anchor = [...els.messages.querySelectorAll("[data-photo-ref]")].find(n=>n.getBoundingClientRect().bottom>top);
+        uiPositions.set(state.activeView.id,{ top:els.messages.scrollTop,key:anchor?.dataset.photoRef,y:anchor?.getBoundingClientRect().top });
+    }
+    if(Object.hasOwn(personalViews,type)) await auctionChangesQueue.catch(()=>{});
     if (type === "audioLibrary" && state.activeView.type !== "audioLibrary") audioLibraryView.screen = "home";
     state.sourceFocus = null;
     if (type !== "punishmentChallenge") stopPunishmentChallenge();
@@ -1336,7 +1359,7 @@ async function openView(type, id) {
     if (type !== "imageDraft") stopImageDraftWinnerStay({ render: false });
     if (type !== "museum3d") stopMuseum3dMovement();
     if (type !== "museumWalk") stopMuseumWalkJoystick();
-    if (["channelQuiz", "zoomQuiz"].includes(type) && state.activeView.type !== type) {
+    if (["channelQuiz", "zoomQuiz"].includes(type) && state.activeView.type !== type && !(newerUI() && state.channelQuiz.uiType === type && state.channelQuiz.uiServer === state.activeServerId)) {
         window.clearTimeout(channelQuizPunishmentTimer);
         window.clearTimeout(channelQuizAdvanceTimer);
         state.channelQuiz.current = null;
@@ -1349,6 +1372,7 @@ async function openView(type, id) {
         state.channelQuiz.answering = false;
         state.channelQuiz.screen = "setup";
     }
+    if (newerUI() && viewChanged && Object.hasOwn(uiGameFields,type)) uiLoadGame(type);
     state.activeView = { type, id };
     state.selectedPhotoRefs = [];
 
@@ -1453,6 +1477,15 @@ async function openView(type, id) {
 
     render();
     if (viewChanged && state.structure.settings.openViewsAtTop !== false && state.activeView.type === type && state.activeView.id === id) els.messages.scrollTop = 0;
+    if (newerUI() && viewChanged && type==="channel" && uiPositions.has(id) && state.activeView.id === id) {
+        const pos=uiPositions.get(id);
+        els.messages.scrollTop=pos.top;
+        requestAnimationFrame(()=>{
+            if (state.activeView.id!==id || state.sourceFocus) return;
+            const anchor=[...els.messages.querySelectorAll("[data-photo-ref]")].find(n=>n.dataset.photoRef===pos.key);
+            if (anchor) els.messages.scrollTop+=anchor.getBoundingClientRect().top-pos.y;
+        });
+    }
     showMobileStage("chat");
 }
 
@@ -1546,6 +1579,11 @@ function renderHeader() {
         return;
     }
 
+    if (Object.hasOwn(personalViews,state.activeView.type)) {
+        [els.activeTitle.textContent,els.activeMeta.textContent]=personalViews[state.activeView.type];
+        els.comparePhotosBtn.hidden=true;
+        return;
+    }
     if (state.activeView.type === "stats") {
         els.activeTitle.textContent = "Workspace statistics";
         els.activeMeta.textContent = `Local totals for ${getActiveServer()?.name || "this workspace"}`;
@@ -1754,6 +1792,7 @@ function renderHeader() {
 
 function renderMessages() {
     if (state.activeView.type !== "blindAuction" && state.blindAuction.screen === "play" && auctionPacingDelay()) { cancelAuctionAutoTurn(); state.blindAuction.autoPacingPaused = true; }
+    document.body.classList.toggle("activityViewOpen",Object.hasOwn(personalViews,state.activeView.type));
     document.body.classList.toggle("audioViewOpen", ["audioLibrary", "audioSettings"].includes(state.activeView.type));
     document.body.classList.toggle("personalityGameOpen", state.activeView.type === "personalityGames");
     document.body.classList.toggle("auctionViewOpen", ["blindAuction", "auctionSettings", "auctionOwner", "auctionMarketInbox", "auctionEconomy", "auctionBlackHeart", "auctionBlackHeartGuide", "auctionFlamingHeart", "auctionExhibition", "auctionSeasons", "auctionDinner", "auctionCompare", "auctionScrapbook", "relationshipMap", "personalityGames", "punishmentChallenge"].includes(state.activeView.type));
@@ -1799,6 +1838,7 @@ function renderMessages() {
         return;
     }
 
+    if(Object.hasOwn(personalViews,state.activeView.type)) return renderPersonalPage();
     if (state.activeView.type === "stats") {
         renderStatsPage();
         return;
@@ -2173,6 +2213,20 @@ function renderPhotoTile(message, attachment, channelId, viewerItems = null, vie
 }
 
 function bindPhotoQuickActions(element, photo) {
+    if (newerUI()) {
+        let pending;
+        element.addEventListener("click", event=>{
+            if (event.target.tagName!=="IMG" || element.dataset.longPressHandled==="1") return;
+            event.stopImmediatePropagation();
+            if (pending) {
+                clearTimeout(pending); pending=null;
+                uiQuickReaction({messageId:photo.message.id,channelId:photo.channelId,attachmentId:photo.attachment.id});
+            } else pending=setTimeout(()=>{
+                pending=null;
+                if (element.isConnected && state.isUnlocked) openImageViewer(photo.attachment,photo.alt,photo.viewerItems,photo.viewerIndex);
+            },260);
+        },true);
+    }
     let timer;
     let startX = 0;
     let startY = 0;
@@ -2250,12 +2304,13 @@ function openPhotoActionSheet({ message, attachment, channelId, viewerItems, vie
         action("Blur regions & copy to #censored", () => openCensorEditor({ attachment, channelId, sourceRef: ref })),
         action("Edit in Hypno", () => openPhotoCopyEditor("hypno", attachment, ref)),
         action("Add captions", () => openPhotoCopyEditor("captioned", attachment, ref)),
-        action("Create roulette card", () => openRouletteCardEditor({ photo: attachment, channelId })),
+        action("Create roulette card", () => openRouletteCardEditor({ photo: attachment, channelId, sourceRef: ref })),
         action(state.selectedPhotoRefs.some((item) => photoRefKey(item) === photoRefKey(ref)) ? "Remove from compare" : "Add to compare (select 2–4 photos)", () => togglePhotoSelection(ref, !state.selectedPhotoRefs.some((item) => photoRefKey(item) === photoRefKey(ref)))),
         action(attachment.hidden ? "Unhide photo" : "Hide photo", () => toggleAttachmentFlag(ref, "hidden"), !attachment.hidden),
         action("Start slideshow", () => openSlideshow(viewerItems?.length ? viewerItems : [{ attachment, alt: alt || attachment.name || "Local photo", channelName: getChannelById(channelId)?.name || "channel", date: message.createdAt, tags: message.tags || [] }])),
         action("Cancel", close)
     );
+    if (newerUI()) uiPhotoMenu(card,ref);
     modal.addEventListener("click", (event) => { if (event.target === modal) close(); });
     modal.appendChild(card);
     document.body.appendChild(modal);
@@ -2322,12 +2377,13 @@ async function getPhotoOutputChannel(serverId, channelName) {
     return channel;
 }
 
-async function savePhotoEditorCopy(serverId, channelName, blob, originalName, captionText = "") {
+async function savePhotoEditorCopy(serverId, channelName, blob, originalName, captionText = "", sound = null) {
     if (!(await hasSpaceForLocalFiles([blob]))) return null;
     const channel = await getPhotoOutputChannel(serverId, channelName);
     const extension = blob.type === "image/gif" ? "gif" : "png";
     const name = (originalName || "photo").replace(/\.[^.]+$/, "") || "photo";
     const attachment = fileToAttachment(new File([blob], `${name}-${channelName}.${extension}`, { type: blob.type }));
+    if(sound && extension==="gif" && sound.sound!=="off") attachment.hypnoAudio=sound;
     const message = createMessage(captionText, [attachment]);
     await saveChannelMessage(channel.id, message);
     const cached = state.messagesByChannel.get(channel.id);
@@ -2445,6 +2501,87 @@ function openPhotoEditorWorkspacePicker(serverId, initialChannelId, choose, { ch
     void loadChannel();
 }
 
+// Scale the displayed bitmap only. The backing canvas and export resolution stay fixed.
+function installDrawingZoom(dialog, preview, canvas, sidebar, editor) {
+    let scale=1, x=0, y=0, moving=false;
+    const points=new Map(), bar=uiNode("div",null,"drawingZoom");
+    const minus=photoEditorButton("−",()=>zoom(scale/1.4)), plus=photoEditorButton("+",()=>zoom(scale*1.4));
+    const reset=photoEditorButton("100%",()=>zoom(1));
+    const pan=photoEditorButton("Pan",()=>{
+        if(editor.isDrawing()) return;
+        editor.clearTool();
+        moving=!moving;
+        paint();
+    });
+    minus.setAttribute("aria-label","Zoom out");
+    plus.setAttribute("aria-label","Zoom in");
+    reset.title="Fit image";
+    bar.append(minus,reset,plus,pan);
+    sidebar.insertBefore(bar,sidebar.lastChild);
+    const focused=()=>dialog.classList.contains("photoEditorDrawingFocus");
+    function paint() {
+        const limitX=Math.max(0,(canvas.offsetWidth*scale-preview.clientWidth)/2);
+        const limitY=Math.max(0,(canvas.offsetHeight*scale-preview.clientHeight)/2);
+        x=Math.max(-limitX,Math.min(x,limitX));
+        y=Math.max(-limitY,Math.min(y,limitY));
+        canvas.style.transform=scale===1 ? "" : "translate("+x+"px,"+y+"px) scale("+scale+")";
+        reset.textContent=Math.round(scale*100)+"%";
+        minus.disabled=scale===1;
+        plus.disabled=scale===8;
+        pan.setAttribute("aria-pressed",String(moving));
+        preview.classList.toggle("drawingPan",moving);
+    }
+    function zoom(next,dx=0,dy=0) {
+        if(editor.isDrawing()) return;
+        next=Math.min(8,Math.max(1,next));
+        x=dx+(x-dx)*next/scale;
+        y=dy+(y-dy)*next/scale;
+        scale=next;
+        paint();
+    }
+    const center=(cx,cy)=>{
+        const rect=preview.getBoundingClientRect();
+        return [cx-rect.left-rect.width/2,cy-rect.top-rect.height/2];
+    };
+    preview.addEventListener("wheel",e=>{
+        if(!focused()) return;
+        e.preventDefault();
+        zoom(scale*Math.exp(-Math.sign(e.deltaY)*.14),...center(e.clientX,e.clientY));
+    },{passive:false});
+    preview.addEventListener("pointerdown",e=>{
+        if(!focused() || e.button!==0) return;
+        points.set(e.pointerId,e);
+        if(points.size>1) editor.cancelDrawing();
+        if(moving || points.size>1 || !canvas.classList.contains("photoEditorCanvasActive")) {
+            if(e.isTrusted) preview.setPointerCapture(e.pointerId);
+            e.stopPropagation();
+        }
+    },true);
+    preview.addEventListener("pointermove",e=>{
+        const last=points.get(e.pointerId);
+        if(!last) return;
+        points.set(e.pointerId,e);
+        if(points.size===2) {
+            const other=[...points.values()].find(p=>p.pointerId!==e.pointerId);
+            const distance=p=>Math.max(1,Math.hypot(p.clientX-other.clientX,p.clientY-other.clientY));
+            x+=(e.clientX-last.clientX)/2;
+            y+=(e.clientY-last.clientY)/2;
+            zoom(scale*distance(e)/distance(last),...center((other.clientX+e.clientX)/2,(other.clientY+e.clientY)/2));
+        } else if(!editor.isDrawing()) {
+            x+=e.clientX-last.clientX;
+            y+=e.clientY-last.clientY;
+            paint();
+        }
+    },true);
+    for(const event of ["pointerup","pointercancel","lostpointercapture"])
+        preview.addEventListener(event,e=>points.delete(e.pointerId),true);
+    sidebar.firstChild.addEventListener("click",()=>{moving=false;paint();});
+    const observer=new ResizeObserver(()=>{if(focused()) paint();});
+    observer.observe(preview);
+    dialog.addEventListener("close",()=>observer.disconnect(),{once:true});
+    return ()=>{ points.clear(); moving=false; scale=1; x=y=0; paint(); };
+}
+
 function openPhotoCopyEditor(mode, source = null, sourceRef = null) {
     if (!state.ready || !state.isUnlocked || document.querySelector(".photoCopyEditor")) return;
     const hypno = mode === "hypno", serverId = getChannelServer(sourceRef?.channelId)?.id || getActiveServer()?.id;
@@ -2508,6 +2645,12 @@ function openPhotoCopyEditor(mode, source = null, sourceRef = null) {
     footer.append(play, save, destinationButton);
 
     const editor = hypno ? createHypnoPhotoControls(settings, canvas, update) : createCaptionPhotoControls(settings, canvas, update);
+    const resetZoom=hypno ? installDrawingZoom(dialog,preview,canvas,focusSidebar,editor) : null;
+    if (newerUI()) {
+        const record=uiEditorTools(settings,mode,editor.snapshot,editor.apply);
+        canvas.addEventListener("pointerup",record);
+        canvas.addEventListener("keyup",record);
+    }
     function animationTiming() {
         const mediaDuration = backgroundAnimation?.duration;
         return editor.animationTiming?.(mediaDuration) || { cycle: mediaDuration || 1, duration: mediaDuration || 1 };
@@ -2550,6 +2693,7 @@ function openPhotoCopyEditor(mode, source = null, sourceRef = null) {
         if (view === previousView || (view !== "edit" && fullscreenButton.disabled)) return;
         if (previousView === "edit") normalScrollTop = dialog.scrollTop;
         editorView = view;
+        resetZoom?.();
         dialog.classList.toggle("photoEditorFullscreen", view !== "edit");
         dialog.classList.toggle("photoEditorDrawingFocus", view === "draw");
         fullscreenButton.textContent = view === "preview" ? "Exit full screen" : "Full-screen preview";
@@ -2564,11 +2708,13 @@ function openPhotoCopyEditor(mode, source = null, sourceRef = null) {
         if (!playing) return;
         elapsed = (elapsed + Math.max(0, now - previousFrameAt) * (editor.speed?.() || 1)) % animationTiming().duration;
         previousFrameAt = now;
+        editor.beat?.(elapsed);
         paint(context, elapsed, false, editorView !== "preview");
         frame = requestAnimationFrame(showFrame);
     }
     function pause() {
         playing = false;
+        editor.stop?.();
         cancelAnimationFrame(frame);
         play.textContent = "Play preview";
     }
@@ -2576,6 +2722,7 @@ function openPhotoCopyEditor(mode, source = null, sourceRef = null) {
         if (playing) { pause(); return; }
         if (play.disabled) return;
         playing = true;
+        editor.start?.();
         previousFrameAt = performance.now();
         play.textContent = "Pause preview";
         frame = requestAnimationFrame(showFrame);
@@ -2638,9 +2785,10 @@ function openPhotoCopyEditor(mode, source = null, sourceRef = null) {
                 blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
             }
             if (!blob) throw new Error("The edited image could not be created.");
-            const channel = await savePhotoEditorCopy(serverId, mode, blob, filename, editor.text?.() || "");
+            const channel = await savePhotoEditorCopy(serverId, mode, blob, filename, editor.text?.() || "", editor.audioSettings?.());
             if (channel) {
                 destination = channel;
+                void recordActivity("edits",null,serverId);
                 status.textContent = `Saved ${blob.type === "image/gif" ? "GIF" : "PNG"} to #${channel.name}.`;
             } else status.textContent = "The copy could not be saved.";
         } catch (error) {
@@ -2660,7 +2808,7 @@ function openPhotoCopyEditor(mode, source = null, sourceRef = null) {
         if (saving || editorView !== "edit") event.preventDefault();
         if (editorView !== "edit" && !editor.isDrawing?.()) setEditorView("edit");
     });
-    dialog.addEventListener("close", () => { loadId++; pause(); editor.close?.(); dialog.remove(); });
+    dialog.addEventListener("close", () => { loadId++; pause(); editor.close?.(); dialog.remove(); refreshActivityPage(); });
     document.body.appendChild(dialog);
     dialog.showModal();
     if (editor.initialize) editor.initialize();
@@ -2747,7 +2895,9 @@ function createCaptionPhotoControls(settings, canvas, update) {
     });
     queueMicrotask(refresh);
     return {
-        hasEdit: () => captions.some((caption) => caption.text.trim()),
+        snapshot:()=>structuredClone({captions,index}),
+        apply:value=>{ captions.splice(0,captions.length,...value.captions); index=value.index; refresh(); },
+    hasEdit: () => captions.some((caption) => caption.text.trim()),
         loading: () => false,
         saveAnimated: () => false,
         text: () => captions.map(({ text }) => text.trim()).filter(Boolean).join("\n"),
@@ -2809,17 +2959,204 @@ function photoEditorSpeedField(settings, label, limits) {
     };
 }
 
+// A voice is triggered by the same beat index that drives the visual pulse.
+function hypnoVoice() {
+    let last=-1;
+    const active=new Set();
+    function stop() {
+        last=-1;
+        for(const osc of active) {osc.disconnect();osc.stop();}
+        active.clear();
+    }
+    function start() {
+        stop();
+        try {
+            metronomeContext ||= new (window.AudioContext || window.webkitAudioContext)();
+            void metronomeContext.resume().catch(()=>{});
+            return true;
+        } catch {return false;}
+    }
+    function tick(time,{bpm,sound,volume}) {
+        const audio=metronomeContext;
+        if(!audio || sound==="off" || !volume || document.hidden) return;
+        const beat=Math.floor(time*bpm/60000);
+        if(beat===last) return;
+        last=beat;
+        const at=audio.currentTime, span=60/bpm, strength=Math.min(1,volume/100);
+        function note(hz,end,level,attack,tail) {
+            const osc=audio.createOscillator(), amp=audio.createGain();
+            osc.frequency.setValueAtTime(hz,at);
+            osc.frequency.exponentialRampToValueAtTime(end,at+tail);
+            amp.gain.setValueAtTime(0,at);
+            amp.gain.linearRampToValueAtTime(level*strength,at+attack);
+            amp.gain.exponentialRampToValueAtTime(.0001,at+tail);
+            osc.connect(amp).connect(audio.destination);
+            active.add(osc);
+            osc.onended=()=>{active.delete(osc);osc.disconnect();amp.disconnect();};
+            osc.start(at);osc.stop(at+tail+.015);
+        }
+        if(sound==="pulse") {
+            note(160,65,.22,.012,span*.92);
+            note(220,110,.06,.018,span*.7);
+        } else if(sound==="glass") {
+            const root=[440,659.25,554.37,329.63][beat%4];
+            note(root,root,.12,.012,1.7*span);
+            note(root*2.01,root*2,.035,.008,.85*span);
+        } else if(sound==="tide") {
+            const root=[146.83,164.81,220,196][beat%4];
+            for(const n of [1,1.005,1.5]) note(root*n*.97,root*n,.065,span*.29,span*1.85);
+        } else if(!metronomeTimer) note(1000,1000,.14,.003,.055);
+    }
+    return {start,stop,tick};
+}
+
+// Each preset is a base pattern and a small stack painted in order, bottom to top.
+function hypnoStack(settings,pattern,patternOpacity,palette,speed,refresh) {
+    const panel=uiNode("details",null,"hypnoStack");
+    panel.append(uiNode("summary","Layers & beat sync"));
+    pattern.parentElement.before(panel);
+    const presets={
+        rose:["Rose vortex","single","rose",[["expanding","candy",30,2],["pinwheel","neon",18,-1]]],
+        prism:["Prism tunnel","hexagon-tunnel","dusk",[["triangle-tunnel","candy",35,-.5],["deep-rings","rose",18,2]]],
+        orbit:["Mirror spirals","vortex","neon",[["single","rose",40,-1]]],
+        ripple:["Echo rings","deep-rings","mono",[["inward","rose",35,2]]]
+    };
+    const preset=photoEditorField(panel,"Layer preset",uiNode("select"));
+    preset.add(new Option("Choose a look…",""));
+    for(const [key,[title]] of Object.entries(presets)) preset.add(new Option(title,key));
+    const sync=photoEditorField(panel,"Audio sync",photoEditorInput("checkbox",false));
+    const bpm=photoEditorField(panel,"Sync BPM",photoEditorInput("number",getMetronomeSettings().bpm,{min:20,max:300}));
+    const sound=photoEditorField(panel,"Beat sound",uiNode("select"));
+    for(const [id,name] of [["pulse","Deep pulse"],["glass","Glass bells"],["tide","Slow tide"],["click","Metronome"],["off","Silent"]]) sound.add(new Option(name,id));
+    const volume=photoEditorField(panel,"Volume",photoEditorInput("range",35,{min:0,max:100}));
+    const voice=hypnoVoice();
+    let previewing=false;
+    function startVoice() {
+        previewing=true;
+        voice.stop();
+        if(sync.checked && sound.value!=="off" && !voice.start()) note.textContent="Audio is unavailable. The visual pulse still follows the selected BPM.";
+    }
+    sync.onchange=sound.onchange=()=>{ if(previewing) startVoice(); };
+    const audioSettings=()=>sync.checked ? {sound:sound.value,volume:+volume.value,bpm:tempo()} : null;
+    const note=uiNode("small","One cycle every four beats. GIFs keep the rhythm without sound.");
+    panel.append(note);
+    const color=photoEditorField(panel,"Animated gradients",photoEditorInput("checkbox",false));
+    const counter=photoEditorField(panel,"Counter-rotation",photoEditorInput("checkbox",false));
+    const list=uiNode("div",null,"hypnoLayerList");
+    const add=photoEditorButton("+ Add layer",()=>{layers.push(["single","rose",35,-1]);render();changed();});
+    panel.append(list,add);
+    let layers=[];
+    const changed=()=>{refresh();panel.dispatchEvent(new Event("change",{bubbles:true}));};
+    function render() {
+        list.replaceChildren();
+        add.disabled=layers.length>=3;
+        for(const [i,layer] of layers.entries()) {
+            const box=uiNode("div",null,"hypnoLayer");
+            const type=photoEditorField(box,"Layer "+(i+1),uiNode("select"));
+            appendPhotoEditorPatterns(type);
+            const colors=photoEditorField(box,"Colors",uiNode("select"));
+            for(const [key,{name}] of Object.entries(hypnoColors)) colors.add(new Option(name,key));
+            const alpha=photoEditorField(box,"Opacity",photoEditorInput("range",35,{min:0,max:100}));
+            const rate=photoEditorField(box,"Speed",uiNode("select"));
+            for(const n of [-3,-2,-1,-.5,0,.5,1,2,3]) rate.add(new Option(n===0?"Still":Math.abs(n)+"×"+(n<0?" reverse":""),n));
+            [type,colors,alpha,rate].forEach((input,j)=>{
+                input.value=layer[j];
+                input.oninput=()=>layer[j]=j>1 ? Number(input.value) : input.value;
+            });
+            const actions=uiNode("div",null,"photoEditorActions");
+            if(i) actions.append(photoEditorButton("Move down",()=>{layers.splice(i-1,0,...layers.splice(i,1));render();changed();}));
+            actions.append(photoEditorButton("Remove layer",()=>{layers.splice(i,1);render();changed();}));
+            box.append(actions);
+            list.append(box);
+        }
+    }
+    preset.onchange=()=>{
+        if(!presets[preset.value]) return;
+        const [,base,scheme,stack]=presets[preset.value];
+        pattern.value=base; palette.value=scheme;
+        patternOpacity.value=50;
+        layers=structuredClone(stack);
+        color.checked=true;
+        counter.checked=preset.value==="orbit";
+        preset.value="";
+        render();refresh();
+    };
+    function show() {
+        note.hidden=sound.parentElement.hidden=bpm.parentElement.hidden=!sync.checked;
+        volume.parentElement.hidden=!sync.checked || sound.value==="off";
+        if(volume.parentElement.hidden || !+volume.value) voice.stop();
+        speed.input.disabled=sync.checked;
+    }
+    const tempo=()=>Math.min(300,Math.max(20,Math.round(+bpm.value)||100));
+    bpm.onchange=()=>bpm.value=tempo();
+    render();show();
+    return {
+        snapshot:()=>({layers:structuredClone(layers),sync:sync.checked,tempo:tempo(),sound:sound.value,volume:+volume.value,color:color.checked,counter:counter.checked}),
+        apply(value={}) {
+            layers=structuredClone(value.layers||[]).slice(0,3);
+            sync.checked=!!value.sync;
+            bpm.value=value.tempo||getMetronomeSettings().bpm;
+            sound.value=value.sound||"pulse"; volume.value=value.volume??35;
+            color.checked=!!value.color;counter.checked=!!value.counter;
+            render();show();
+        },
+        show, layers:()=>layers, animated:()=>color.checked,
+        cycle:()=>sync.checked ? 240000/tempo() : 0,
+        audioSettings,
+        start:startVoice,
+        stop(){previewing=false;voice.stop();},
+        beat(time) {
+            if(sync.checked && sound.value!=="off") voice.tick(time,audioSettings());
+        },
+        ink(base,phase) {
+            return {...base,counter:counter.checked,colors:color.checked ? movingHypnoColors(base.colors,phase) : base.colors,
+                pulse:sync.checked ? 1.05+.05*Math.cos(phase*Math.PI*8) : 1};
+        }
+    };
+}
+
+function movingHypnoColors(colors,phase) {
+    // Interpolate between palette stops with a smooth, cyclic radial shift.
+    const ramp=(stops,other)=>Array.from({length:7},(_,i)=>{
+        const wave=.5+.5*Math.cos(Math.PI*2*(i/6-phase));
+        const p=wave*Math.max(1,stops.length-1), j=Math.floor(p);
+        const from=stops[j]||stops[0], to=stops[j+1]||other[0];
+        const weight=stops.length===1 ? wave*.32 : p-j;
+        return "#"+[1,3,5].map(k=>{
+            const read=c=>parseInt(c.slice(k,k+2),16);
+            return Math.round(read(from)*(1-weight)+read(to)*weight).toString(16).padStart(2,"0");
+        }).join("");
+    });
+    return {dark:ramp(colors.dark,colors.light),light:ramp(colors.light,colors.dark)};
+}
+
 function createHypnoPhotoControls(settings, canvas, update) {
     const pattern = photoEditorField(settings, "Background pattern", document.createElement("select"));
     pattern.append(new Option("None", "none"));
     appendPhotoEditorPatterns(pattern);
     const patternOpacity = photoEditorField(settings, "Pattern opacity", photoEditorInput("range", 45, { min: 0, max: 100 }));
+    const palette = photoEditorField(settings,"Pattern colors",document.createElement("select"));
+    for (const [id,{name}] of Object.entries(hypnoColors)) palette.add(new Option(name,id));
+    palette.add(new Option("Custom colors","custom"));
+    const swatch = uiNode("div",null,"hypnoSwatch");
+    settings.append(swatch);
+    const dark = photoEditorField(settings,"Dark band",photoEditorInput("color","#000000"));
+    const light = photoEditorField(settings,"Light band",photoEditorInput("color","#ffffff"));
+    const bands = photoEditorField(settings,"Ring spacing",document.createElement("select"));
+    for (const [name,value] of [["Very tight",2.5],["Tight",1.6],["Regular",1],["Wide",.7],["Extra wide",.45]]) bands.add(new Option(name,value));
+    bands.value="1";
+    const focus = photoEditorField(settings,"Center density",photoEditorInput("range",0,{min:0,max:100,step:5}));
+    const appearance = () => ({
+        colors: hypnoColors[palette.value] || {dark:[dark.value],light:[light.value]},
+        density:Number(bands.value), focus:Number(focus.value)/100
+    });
     const gif = photoEditorField(settings, "Transparent spiral GIF", photoEditorInput("file", "", { accept: "image/gif,.gif" }));
     const overlayOpacity = photoEditorField(settings, "GIF opacity", photoEditorInput("range", 55, { min: 0, max: 100 }));
     const drawOpacity = photoEditorField(settings, "Spiral fill opacity", photoEditorInput("range", 100, { min: 0, max: 100 }));
     const animateDraw = photoEditorField(settings, "Animate drawn spirals", photoEditorInput("checkbox", true));
     const drawSpeed = photoEditorSpeedField(settings, "Drawn spiral speed", { min: 0, max: 500, step: 25 });
     const speed = photoEditorSpeedField(settings, "Animation speed", { min: 50, max: 200, step: 10 });
+    const stack=hypnoStack(settings,pattern,patternOpacity,palette,speed,refresh);
     const motion = photoEditorField(settings, "Fixation-dot effect", document.createElement("select"));
     motion.append(new Option("Off", "none"), new Option("Expanding rings", "rings"), new Option("Stripe strobe", "stripes"),
         new Option("Ring strobe", "ring-strobe"), new Option("Rotating spokes", "spokes"), new Option("Radial pulse", "pulse"));
@@ -2866,14 +3203,20 @@ function createHypnoPhotoControls(settings, canvas, update) {
 
     function refresh() {
         const motionActive = motion.value !== "none", patternActive = pattern.value !== "none";
-        if ((!motionActive && canvasTool === "motion") || (!patternActive && canvasTool === "pattern")) canvasTool = null;
+        if ((!motionActive && canvasTool === "motion") || (!patternActive && !stack.layers().length && canvasTool === "pattern")) canvasTool = null;
         for (const [tool, button] of [["draw", draw], ["motion", placeMotion], ["pattern", placePattern]]) {
             button.setAttribute("aria-pressed", String(canvasTool === tool));
             button.disabled = Boolean(gesture);
         }
+        stack.show();
+        const geometry = stack.layers().some(([style])=>PHOTO_EDITOR_WAVES.has(style)) || PHOTO_EDITOR_WAVES.has(pattern.value) || PHOTO_EDITOR_WAVES.has(motion.value) || motion.value==="ring-strobe";
+        bands.parentElement.hidden = focus.parentElement.hidden = !geometry;
+        dark.parentElement.hidden = light.parentElement.hidden = palette.value !== "custom";
+        const {colors} = appearance();
+        swatch.style.background = "linear-gradient(100deg," + [...colors.dark,...colors.light].join(",") + ")";
         drawing.hidden = canvasTool !== "draw";
         placeMotion.hidden = !motionActive;
-        patternActions.hidden = !patternActive;
+        patternActions.hidden = !patternActive && !stack.layers().length;
         canvas.classList.toggle("photoEditorCanvasActive", Boolean(canvasTool));
         const previewLabels = {
             draw: "Photo preview. Draw an outline to fill the area with a spiral.",
@@ -2963,7 +3306,25 @@ function createHypnoPhotoControls(settings, canvas, update) {
     });
 
     return {
+        snapshot:()=>({
+            values:[pattern,patternOpacity,overlayOpacity,drawOpacity,speed.input,drawSpeed.input,motion,motionOpacity,motionSpeed.input,format].map(c=>c.value),
+            stack:stack.snapshot(),
+            appearance:[palette.value,dark.value,light.value,bands.value,focus.value],
+            animate:animateDraw.checked, centers:structuredClone(centers), regions:regions.map(r=>r.points)
+        }),
+        apply:value=>{
+            [pattern,patternOpacity,overlayOpacity,drawOpacity,speed.input,drawSpeed.input,motion,motionOpacity,motionSpeed.input,format].forEach((c,i)=>c.value=value.values[i]);
+            [palette,dark,light,bands,focus].forEach((input,i)=>input.value=(value.appearance || ["mono","#000000","#ffffff","1",0])[i]);
+            stack.apply(value.stack);
+            animateDraw.checked=value.animate;
+            Object.assign(centers,value.centers);
+            regions.splice(0,regions.length,...value.regions.map(createPhotoEditorSpiralRegion).filter(Boolean));
+            refresh();
+        },
         initialize: refresh,
+        clearTool(){ canvasTool=null;refresh(); },
+        cancelDrawing(){gesture=null;refresh();},
+        start:stack.start, beat:stack.beat, stop:stack.stop, audioSettings:stack.audioSettings,
         setFocusTools(target) {
             if (target && canvasTool !== "draw") canvasTool = null;
             (target || tools).prepend(draw, undo);
@@ -2971,31 +3332,40 @@ function createHypnoPhotoControls(settings, canvas, update) {
         },
         loading: () => loading,
         close: () => { version++; },
-        speed: speed.multiplier,
+        speed: ()=>stack.cycle()?1:speed.multiplier(),
         animationTiming(backgroundDuration) {
             const mediaDuration = backgroundDuration || overlay?.duration;
             const speeds = [
-                pattern.value !== "none" ? 100 : 0,
+                pattern.value !== "none" || stack.animated() || stack.cycle() ? 100 : 0,
+                ...stack.layers().map(layer=>Math.abs(layer[3])*100),
                 motion.value !== "none" ? Number(motionSpeed.input.value) : 0,
                 animateDraw.checked && regions.length ? Number(drawSpeed.input.value) : 0
             ].filter(Boolean);
-            const cycle = mediaDuration ? mediaDuration * (speeds.length ? Math.ceil(6000 / mediaDuration) : 1) : 6000;
+            const cycle = stack.cycle() || (mediaDuration ? mediaDuration * (speeds.length ? Math.ceil(6000 / mediaDuration) : 1) : 6000);
             if (!mediaDuration && speeds.length === 1) return { cycle, duration: cycle * 100 / speeds[0] };
             // Quarter-speed increments need at most four cycles to loop in sync.
             const cycles = Math.max(1, ...speeds.map((value) => value % 100 === 0 ? 1 : value % 50 === 0 ? 2 : 4));
-            return { cycle, duration: cycle * cycles };
+            const repeats=stack.cycle() && mediaDuration ? Math.ceil(mediaDuration/(cycle*cycles)) : 1;
+            return { cycle, duration: cycle * cycles * repeats };
         },
         isDrawing: () => Boolean(gesture),
-        hasEdit: () => Boolean(overlay || pattern.value !== "none" || regions.length || motion.value !== "none"),
+        hasEdit: () => Boolean(overlay || stack.layers().length || pattern.value !== "none" || regions.length || motion.value !== "none"),
         saveAnimated: () => format.value === "gif",
         paint(context, progress, elapsed, showGuides) {
-            const phase = progress % 1;
+            const phase = progress % 1, ink = stack.ink(appearance(),phase);
             const { width, height } = context.canvas;
             const patternX = centers.pattern.x * width, patternY = centers.pattern.y * height;
             if (pattern.value !== "none") {
                 context.save();
                 context.globalAlpha = Number(patternOpacity.value) / 100;
-                paintPhotoEditorPattern(context, patternX, patternY, phase, pattern.value);
+                paintPhotoEditorPattern(context, patternX, patternY, phase, pattern.value, ink);
+                context.restore();
+            }
+            for(const [style,scheme,opacity,rate] of stack.layers()) {
+                const layerInk=stack.ink({...ink,colors:hypnoColors[scheme]},phase);
+                context.save();
+                context.globalAlpha=opacity/100;
+                paintPhotoEditorPattern(context,patternX,patternY,((progress*rate)%1+1)%1,style,layerInk);
                 context.restore();
             }
             if (overlay) {
@@ -3008,10 +3378,10 @@ function createHypnoPhotoControls(settings, canvas, update) {
             }
             const drawPhase = animateDraw.checked ? (progress * drawSpeed.multiplier()) % 1 : lastDrawPhase;
             if (animateDraw.checked && context.canvas === canvas) lastDrawPhase = drawPhase;
-            for (const region of regions) paintPhotoEditorSpiralRegion(context, region, drawPhase, Number(drawOpacity.value) / 100);
+            for (const region of regions) paintPhotoEditorSpiralRegion(context, region, drawPhase, Number(drawOpacity.value) / 100, ink);
             if (motion.value !== "none") {
                 const motionPhase = (progress * motionSpeed.multiplier()) % 1;
-                paintPhotoEditorMotion(context, centers.motion, motionPhase, Number(motionOpacity.value) / 100, motion.value);
+                paintPhotoEditorMotion(context, centers.motion, motionPhase, Number(motionOpacity.value) / 100, motion.value, ink);
             }
             if (showGuides && canvasTool === "pattern") paintPhotoEditorCenterGuide(context, patternX, patternY);
             if (showGuides && gesture?.tool === "draw") paintPhotoEditorOutline(context, gesture.points);
@@ -3050,7 +3420,7 @@ function createPhotoEditorSpiralRegion(points) {
     }
     if (right - left < .01 || bottom - top < .01) return null;
     path.closePath();
-    return { path, left, top, right, bottom };
+    return { path, points, left, top, right, bottom };
 }
 
 function paintPhotoEditorOutline(context, points) {
@@ -3067,7 +3437,20 @@ function paintPhotoEditorOutline(context, points) {
     context.restore();
 }
 
-function paintPhotoEditorSpiralRegion(context, region, phase, opacity) {
+const hypnoColors = {
+    mono:{name:"Black and white",dark:["#000000"],light:["#ffffff"]},
+    rose:{name:"Rose glow",dark:["#30001b","#ac125e"],light:["#fff3fa","#ff6aba"]},
+    candy:{name:"Cotton candy",dark:["#ae1c80","#fd699e"],light:["#ffffff","#ffc8e7","#ffedf9"]},
+    neon:{name:"Neon pink",dark:["#100016","#530043"],light:["#ffb2fa","#ff0088","#ff77ce"]},
+    dusk:{name:"Pink sunset",dark:["#391150","#be1454"],light:["#ffe8ba","#ff8baa","#ff5bce"]}
+};
+function hypnoBand(context, stops, x, y, radius) {
+    if (stops.length===1) return stops[0];
+    const gradient=context.createRadialGradient(x,y,0,x,y,radius);
+    stops.forEach((color,i)=>gradient.addColorStop(i/(stops.length-1),color));
+    return gradient;
+}
+function paintPhotoEditorSpiralRegion(context, region, phase, opacity, ink) {
     const { width, height } = context.canvas;
     const x = (region.left + region.right) * width / 2, y = (region.top + region.bottom) * height / 2;
     const radius = Math.hypot((region.right - region.left) * width, (region.bottom - region.top) * height) / 2 + 1;
@@ -3076,12 +3459,13 @@ function paintPhotoEditorSpiralRegion(context, region, phase, opacity) {
     context.clip(region.path, "evenodd");
     context.scale(1 / width, 1 / height);
     context.globalAlpha = opacity;
-    paintPhotoEditorSpiralPattern(context, x, y, radius, phase, "spiral");
+    paintPhotoEditorSpiralPattern(context, x, y, radius, phase, "spiral", 1, ink);
     context.restore();
 }
 
 const PHOTO_EDITOR_SPIRALS = new Map([
     ["spiral", { label: "Classic spiral", arms: 2, turns: 1.65 }],
+    ["single", { label: "Single spiral", arms: 1, turns: 3.5 }],
     ["pinwheel", { label: "Pinwheel spiral", arms: 4, turns: .7 }],
     ["vortex", { label: "Vortex spiral", arms: 2, turns: 2.15, logarithmic: true }],
     ["triple", { label: "Three-arm spiral", arms: 3, turns: 1.1 }],
@@ -3090,6 +3474,11 @@ const PHOTO_EDITOR_SPIRALS = new Map([
 
 const PHOTO_EDITOR_WAVES = new Map([
     ["rings", { label: "Pulsing rings", sides: 0, spacing: 11 }],
+    ["expanding", { label:"Expanding rings", sides:0, spacing:14, traveling:true }],
+    ["inward", { label:"Inward rings", sides:0, spacing:14, traveling:true, inward:true }],
+    ["deep-rings", { label:"Deep ring tunnel", sides:0, spacing:19, traveling:true, depth:1.5 }],
+    ["diamond-tunnel", { label:"Diamond tunnel", sides:4, spacing:11, angle:0, traveling:true }],
+    ["octagon-tunnel", { label:"Octagon tunnel", sides:8, spacing:14, angle:Math.PI/8, traveling:true }],
     ["diamonds", { label: "Pulsing diamonds", fixationLabel: "Diamond waves", sides: 4, spacing: 8, angle: 0 }],
     ["square-tunnel", { label: "Square tunnel", sides: 4, spacing: 9, angle: Math.PI / 4, traveling: true }],
     ["triangle-tunnel", { label: "Triangle tunnel", sides: 3, spacing: 8, angle: -Math.PI / 2, traveling: true }],
@@ -3108,10 +3497,10 @@ function appendPhotoEditorPatterns(select, { fixation = false } = {}) {
     }
 }
 
-function paintPhotoEditorPattern(context, x, y, phase, style) {
+function paintPhotoEditorPattern(context, x, y, phase, style, ink) {
     const radius = Math.hypot(context.canvas.width, context.canvas.height) / 2 + 1;
-    if (PHOTO_EDITOR_SPIRALS.has(style)) paintPhotoEditorSpiralPattern(context, x, y, radius, phase, style, 2);
-    else paintPhotoEditorWavePattern(context, x, y, radius, phase, PHOTO_EDITOR_WAVES.get(style));
+    if (PHOTO_EDITOR_SPIRALS.has(style)) paintPhotoEditorSpiralPattern(context, x, y, radius, phase, style, 2, ink);
+    else paintPhotoEditorWavePattern(context, x, y, radius, phase, PHOTO_EDITOR_WAVES.get(style), ink);
 }
 
 const photoEditorSpiralPaths = new Map();
@@ -3145,22 +3534,43 @@ function getPhotoEditorSpiralPaths(style, extent) {
     return paths;
 }
 
-function paintPhotoEditorSpiralPattern(context, x, y, radius, phase, style, extent = 1) {
+function paintPhotoEditorSpiralPattern(context, x, y, radius, phase, style, extent = 1, {colors=hypnoColors.mono,counter=false,pulse=1}={}) {
     const { white, black, rotation } = getPhotoEditorSpiralPaths(style, extent);
     context.save();
     context.translate(x, y);
     context.scale(radius * extent, radius * extent);
-    context.rotate(phase * rotation);
-    context.fillStyle = "#000";
-    context.fill(black, "evenodd");
-    context.fillStyle = "#fff";
-    context.fill(white);
+    function draw(direction) {
+        context.save();
+        context.rotate(direction*phase*rotation);
+        context.scale(pulse,pulse);
+        context.fillStyle=hypnoBand(context,colors.dark,0,0,1/extent);
+        context.fill(black,"evenodd");
+        context.fillStyle=hypnoBand(context,colors.light,0,0,1/extent);
+        context.fill(white);
+        context.restore();
+    }
+    if(counter) {
+        const inner=new Path2D();
+        inner.arc(0,0,.45/extent,0,2*Math.PI);
+        const outer=new Path2D(inner);
+        outer.rect(-2,-2,4,4);
+        context.save();
+        context.clip(outer,"evenodd");
+        draw(1);
+        context.restore();
+        context.clip(inner);
+        draw(-1);
+    } else draw(1);
     context.restore();
 }
 
-function paintPhotoEditorWavePattern(context, x, y, radius, phase, { sides, spacing, angle, traveling }) {
+function paintPhotoEditorWavePattern(context, x, y, radius, phase, { sides, spacing, angle, traveling, inward, depth=0 },
+    {colors=hypnoColors.mono,density=1,focus=0,pulse:beatScale=1}={}) {
     const turn = Math.PI * 2, pulse = traveling ? 1 : 1 + .13 * Math.sin(phase * turn);
-    const unit = radius * pulse / spacing;
+    const unit = radius * pulse * beatScale / (spacing*density);
+    // A convex radius curve packs more bands around the chosen center.
+    const curve = depth + focus*4;
+    const distance = n => n*unit*(1 + curve*n*unit/radius)/(1+curve);
     const { width, height } = context.canvas;
     const farX = Math.max(x, width - x), farY = Math.max(y, height - y);
     const reach = Math.hypot(farX, farY) / (sides ? Math.cos(Math.PI / sides) : 1);
@@ -3178,24 +3588,25 @@ function paintPhotoEditorWavePattern(context, x, y, radius, phase, { sides, spac
         }
         white.closePath();
     };
-    const offset = traveling ? phase * 2 : 0;
+    const offset = traveling ? (inward ? 1-phase : phase)*2 : 0;
     const bandCount = Math.ceil(reach / (2 * unit)) + 1;
     for (let band = traveling ? -1 : 0; band < bandCount; band++) {
         const inner = band * 2 + offset;
         if (inner + 1 <= 0) continue;
-        addContour((inner + 1) * unit);
-        if (inner > 0) addContour(inner * unit);
+        addContour(distance(inner + 1));
+        if (inner > 0) addContour(distance(inner));
+        if (distance(inner + 1) > reach) break;
     }
     black.rect(0, 0, width, height);
     black.addPath(white);
-    context.fillStyle = "#000";
+    context.fillStyle = hypnoBand(context,colors.dark,x,y,radius);
     context.fill(black, "evenodd");
-    context.fillStyle = "#fff";
+    context.fillStyle = hypnoBand(context,colors.light,x,y,radius);
     context.fill(white, "evenodd");
 }
 
-function paintPhotoEditorMotion(context, center, phase, opacity, style) {
-    const { width, height } = context.canvas, spacing = Math.min(width, height) / 12;
+function paintPhotoEditorMotion(context, center, phase, opacity, style, ink) {
+    const { width, height } = context.canvas, spacing = Math.min(width, height) / (12*ink.density);
     const x = center.x * width, y = center.y * height, reach = Math.hypot(width, height);
     const turn = Math.PI * 2;
     context.save();
@@ -3203,11 +3614,10 @@ function paintPhotoEditorMotion(context, center, phase, opacity, style) {
     const strobe = style === "stripes" || style === "ring-strobe";
     const beat = .15 + .85 * Math.max(0, Math.cos(phase * turn * 3)) ** 6;
     context.globalAlpha = opacity * (strobe ? beat : 1);
-    context.strokeStyle = "#140b24";
-    context.fillStyle = "#140b24";
+    context.strokeStyle = context.fillStyle = hypnoBand(context,ink.colors.dark,0,0,reach/2);
     if (PHOTO_EDITOR_SPIRALS.has(style) || PHOTO_EDITOR_WAVES.has(style)) {
         context.translate(-x, -y);
-        paintPhotoEditorPattern(context, x, y, phase, style);
+        paintPhotoEditorPattern(context, x, y, phase, style, ink);
         context.translate(x, y);
     } else if (style === "stripes") {
         const pulse = .38 + .18 * Math.sin(phase * turn);
@@ -3238,7 +3648,8 @@ function paintPhotoEditorMotion(context, center, phase, opacity, style) {
         context.lineWidth = spacing * .38;
         for (let index = 0; index <= Math.ceil(reach / spacing); index++) {
             context.beginPath();
-            context.arc(0, 0, spacing * (index + phase), 0, turn);
+            const radius = spacing * (index + phase);
+            context.arc(0, 0, radius*(1+4*ink.focus*radius/reach)/(1+4*ink.focus), 0, turn);
             context.stroke();
         }
     }
@@ -3246,7 +3657,7 @@ function paintPhotoEditorMotion(context, center, phase, opacity, style) {
     context.beginPath();
     context.arc(0, 0, Math.max(3, spacing * .1), 0, turn);
     context.lineWidth = 2;
-    context.fillStyle = "#fff";
+    context.fillStyle = ink.colors.light[0];
     context.fill();
     context.stroke();
     context.restore();
@@ -3747,6 +4158,9 @@ function openCensorEditor({ attachment, channelId, sourceRef = null, requiredReg
     save.className = "adventurePrimary";
     save.textContent = temporary ? "Complete temporary censor" : "Save to #censored";
     save.disabled = true;
+    const redoRegions=[];
+    const redoBlur=photoEditorButton("Redo",()=>{if(!saving && redoRegions.length){regions.push(...redoRegions.pop());draw();updateControls();}});
+    if(newerUI()) controls.append(redoBlur);
     controls.append(undo, clear, cancel, save);
     card.append(heading, help, canvasWrap, status, tuning, treatment, persist, controls);
     modal.appendChild(card);
@@ -3766,6 +4180,7 @@ function openCensorEditor({ attachment, channelId, sourceRef = null, requiredReg
         const count = regions.length;
         const covered = measureCensoredArea(regions, canvas.width, canvas.height);
         undo.disabled = count === 0 || saving;
+    redoBlur.disabled = !redoRegions.length || saving;
         clear.disabled = count === 0 || saving;
         save.disabled = count < requiredCount || covered < requiredArea || saving;
         status.textContent = requiredArea
@@ -3856,7 +4271,8 @@ function openCensorEditor({ attachment, channelId, sourceRef = null, requiredReg
         startPoint = null;
         draft = null;
         if (region.width >= Math.max(8, canvas.width / 100) && region.height >= Math.max(8, canvas.height / 100)) {
-            regions.push({ ...region, style: censorStyle, shape: selectionShape });
+            redoRegions.length=0;
+    regions.push({ ...region, style: censorStyle, shape: selectionShape });
         }
         draw();
         updateControls();
@@ -3869,12 +4285,13 @@ function openCensorEditor({ attachment, channelId, sourceRef = null, requiredReg
     });
     undo.addEventListener("click", () => {
         if (saving) return;
-        regions.pop();
+        if(regions.length) redoRegions.push([regions.pop()]);
         draw();
         updateControls();
     });
     clear.addEventListener("click", () => {
         if (saving) return;
+        if(regions.length) redoRegions.push(regions);
         regions = [];
         draw();
         updateControls();
@@ -3985,6 +4402,7 @@ function openCensorEditor({ attachment, channelId, sourceRef = null, requiredReg
 
 async function toggleAttachmentFlag(ref, flag) {
     const messages = state.messagesByChannel.get(ref.channelId) || [];
+    const hidden = findAttachment(ref)?.hidden;
     const updated = messages.map((message) => message.id !== ref.messageId ? message : {
         ...message,
         attachments: message.attachments.map((attachment) => attachment.id !== ref.attachmentId ? attachment : {
@@ -3995,6 +4413,9 @@ async function toggleAttachmentFlag(ref, flag) {
     state.messagesByChannel.set(ref.channelId, updated);
     await saveChannelMessage(ref.channelId, updated.find((message) => message.id === ref.messageId));
     render();
+    if (newerUI() && flag==="hidden" && !hidden) uiNotice("Photo hidden",async ()=>{
+        if (findAttachment(ref)?.hidden) await toggleAttachmentFlag(ref,flag);
+    });
 }
 
 function canSelectPhotos() {
@@ -4016,7 +4437,8 @@ function getPhotoOrderPosition(ref) {
     return null;
 }
 
-async function movePhotoInCurrentView(from, offset) {
+async function movePhotoInCurrentView(from, offset, undo = false) {
+    const view = state.activeView;
     const to = from + offset;
     if (state.activeView.type === "collection") {
         const collection = getAnyPhotoCollection(state.activeView.id);
@@ -4047,6 +4469,10 @@ async function movePhotoInCurrentView(from, offset) {
         }
     }
     renderMessages();
+    if (newerUI() && !undo) uiNotice("Photo moved", async () => {
+        if (state.activeView.id !== view.id) await openView(view.type,view.id);
+        await movePhotoInCurrentView(to,-offset,true);
+    });
 }
 
 function renderBatchActions() {
@@ -4075,6 +4501,10 @@ function renderBatchActions() {
         renderMessages();
     });
     bar.append(label, add, compare, clear);
+    if (newerUI()) {
+        label.textContent=count+" selected";
+        bar.append(photoEditorButton("Favorite",()=>uiBatch("favorite")),photoEditorButton("Tag",()=>uiBatch("tag")),photoEditorButton("Move",()=>uiBatch("move")));
+    }
     els.messages.prepend(bar);
 }
 
@@ -4604,6 +5034,7 @@ async function openPhotoSource(ref, { preview = true } = {}) {
 
 function renderThisOrThatGame() {
     const game = state.thisOrThat;
+    if (newerUI() && game.uiServer && game.uiServer!==state.activeServerId) { game.screen="setup"; game.current=null; }
     if (game.screen !== "play") {
         const page = document.createElement("section");
         page.className = "thisOrThatChannel";
@@ -4629,7 +5060,8 @@ function renderThisOrThatGame() {
         start.className = "adventurePrimary";
         start.textContent = "Start This or That";
         start.addEventListener("click", () => {
-            game.current = chooseThisOrThatPair();
+            uiRememberGame("thisOrThat",game);
+    game.current = chooseThisOrThatPair();
             game.rounds = 0;
             game.lastWinner = null;
             game.sessionChanges = {};
@@ -4664,6 +5096,7 @@ function renderThisOrThatGame() {
         const tapLabel = document.createElement("label"); tapLabel.className = "viewToggle"; const tapInput = document.createElement("input"); tapInput.type = "checkbox"; tapInput.checked = state.structure.settings.thisOrThatTapToChoose !== false; const tapText = document.createElement("span"); tapText.textContent = "Tap a photo to choose it"; tapLabel.append(tapInput, tapText);
         tapInput.addEventListener("change", async () => { const value = tapInput.checked; tapInput.disabled = true; start.disabled = true; try { await saveAuctionChanges({ thisOrThatTapToChoose: value }); } catch (error) { console.error("Could not save photo selection preference:", error); tapInput.checked = !value; alert("Could not save this setting. Please try again."); } finally { tapInput.disabled = false; start.disabled = false; } });
         page.append(intro, modes, priority, layout, tapLabel, start);
+        if (newerUI()) start.dataset.quickStart="";
         const summary = game.lastSessionSummary;
         if (summary?.rounds) {
             const card = document.createElement("section");
@@ -5711,7 +6144,7 @@ function isValidSavedAuctionSession(session, serverId) {
 function snapshotAuctionSession(game, overrides = {}) {
     const current = { ...game, ...overrides };
     return structuredClone({ screen: current.screen === "reveal" ? "reveal" : "play", serverId: current.serverId, auctionId: current.auctionId, count: current.count,
-        budget: current.budget, startBalances: current.startBalances || {}, aiCount: current.aiCount, bidders: current.bidders,
+        budget: current.budget, openingAssets: current.openingAssets, startBalances: current.startBalances || {}, aiCount: current.aiCount, bidders: current.bidders,
         balances: current.balances, remaining: current.remaining, sequence: current.sequence, lotGroups: current.lotGroups || null, results: current.results, consignmentLots: current.consignmentLots || {}, consignmentFeePercent: current.consignmentFeePercent || 0, biddingMode: current.biddingMode || "sealed", bidRulesVersion: current.bidRulesVersion || 1, openLot: current.openLot || null,
         index: current.index, secondChanceStart: current.secondChanceStart ?? null, punishmentWeighted: Boolean(current.punishmentWeighted), censoredWeighted: Boolean(current.censoredWeighted),
         auctionFormat: current.auctionFormat || { type: "standard" }, moods: current.moods || {}, dialogue: current.dialogue || null,
@@ -6259,7 +6692,7 @@ function scheduleVisibleHeartZone() {
     });
 }
 
-function openFlamingHeartZone(sourceImage, { heart, attachment, reveal }) {
+function openFlamingHeartZone(sourceImage, { heart, attachment, reveal, roulette = null }) {
     const dialog = document.createElement("dialog"), header = document.createElement("header"), title = document.createElement("h2"), image = document.createElement("img");
     const form = document.createElement("form"), label = document.createElement("label"), emoji = document.createElement("input"), react = document.createElement("button"), quick = document.createElement("div"), status = document.createElement("p");
     dialog.id = "heart-zone"; dialog.className = "flamingHeartZone"; dialog.setAttribute("aria-label", "#heart-zone");
@@ -6277,13 +6710,18 @@ function openFlamingHeartZone(sourceImage, { heart, attachment, reveal }) {
         if (react.disabled) return;
         react.disabled = true; status.textContent = "Saving reaction…";
         try {
+            if (roulette && !heart) {
+                await roulette.react(choice);
+                if (dialog.open) { close(); roulette.done(); }
+                return;
+            }
             const reward = await queueFlamingPhotoReaction(heart, heart.ref, choice, true);
             const reacted = reactedFlamingReveals.get(reveal) || new Set();
             reacted.add(heart.id);
             reactedFlamingReveals.set(reveal, reacted);
             stopWatchingFlamingPhoto(sourceImage);
             renderChannels(); refreshRenderedPhotoReactions(heart.ref.messageId, heart.ref.channelId, auctionPhotoMessage(heart.ref));
-            if (dialog.open) close();
+            if (dialog.open) { close(); roulette?.done(); }
             if (reward && !reward.claimedAt) await openFlamingReward(reward);
             else if (reward) alert("You and the personality each received $100. There were too few unclaimed photos for both picks.");
             scheduleVisibleHeartZone();
@@ -6296,9 +6734,10 @@ function openFlamingHeartZone(sourceImage, { heart, attachment, reveal }) {
     form.append(label, react); form.addEventListener("submit", (event) => { event.preventDefault(); void activate(emoji.value); });
     dialog.addEventListener("cancel", (event) => event.preventDefault());
     dialog.addEventListener("keydown", (event) => event.stopPropagation());
-    dialog.append(header, image, quick, form, status); document.body.appendChild(dialog); state.flamingHeartZone = { close };
+    dialog.append(header, image, quick, form, status); document.body.appendChild(dialog); state.flamingHeartZone = { close, roulette:Boolean(roulette) };
     dialog.showModal();
-    if (heart.audioTrackId) stopAudio = playFlamingHeartBackground(heart.audioTrackId, dialog);
+    const track = heart?.audioTrackId || roulette?.audioTrackId;
+    if (track) stopAudio = playFlamingHeartBackground(track, dialog);
 }
 
 function playFlamingHeartBackground(trackId, dialog) {
@@ -6477,7 +6916,7 @@ function prepareAuctionBlackHearts(game, flamingGallery = [], flamingAudio = [])
     const changes = {
         auctionBlackHearts: [...all.filter((heart) => heart.serverId !== serverId || heart.seasonEndedAt), ...hearts], auctionOwnership: ownership,
         auctionBalances: { ...(settings.auctionBalances || {}), [serverId]: balances },
-        auctionValueHistory: [...(settings.auctionValueHistory || []), { serverId, auctionId: game.auctionId, at, portfolioCents }]
+        auctionValueHistory: [...(settings.auctionValueHistory || []), { serverId, auctionId: game.auctionId, at, portfolioCents, openingAssets:game.openingAssets, assets:Object.fromEntries(Object.entries(portfolioCents).map(([id,cents])=>[id,(balances[id]||0)+cents/100])) }]
     };
     if (flaming.reset.size) changes.auctionFlamingHearts = flaming.hearts;
     if (held.size || flaming.reset.size || marked.length) {
@@ -6712,6 +7151,7 @@ function renderAuctionEconomy() {
         portfolios.set(item.ownerId, portfolio);
     });
     const section = (title) => { const block = document.createElement("section"), heading = document.createElement("h3"); heading.textContent = title; block.appendChild(heading); page.appendChild(block); return block; };
+    if(newerUI()) page.append(uiAuctionTotals(people,balances,portfolios));
     const wallets = section("Current balances"), totals = document.createElement("p");
     const cash = people.reduce((sum, person) => sum + (balances[person.id] || 0), 0);
     const portfolioTotal = people.reduce((sum, person) => sum + (portfolios.get(person.id)?.value || 0), 0), photoCount = people.reduce((sum, person) => sum + (portfolios.get(person.id)?.count || 0), 0);
@@ -6729,7 +7169,11 @@ function renderAuctionEconomy() {
     ranked.slice(0, limit).forEach((item) => {
         const card = auctionImageCard(item.ref, `${auctionMoney(item.value)} · ${item.ownerId ? getAuctionOwnerName(item.ownerId) : "Unowned"}`);
         const detail = document.createElement("small"); detail.textContent = `${item.price === null ? "No recorded purchase" : `Last paid ${auctionMoney(item.price)}`} · ranking estimate ${auctionMoney(Math.round(item.rankValue))} · ${item.reactions} reaction${item.reactions === 1 ? "" : "s"}${item.growth ? ` · ${auctionMoney(item.growth)} Black Heart growth` : ""}`;
-        card.appendChild(detail); list.appendChild(card);
+        if(newerUI()) {
+            const price=card.querySelector("strong");
+            price.replaceWith(photoEditorButton(price.textContent,()=>uiPhotoInfo(item.ref)));
+        }
+    card.appendChild(detail); list.appendChild(card);
     });
     marketSection.appendChild(ranked.length ? list : emptyPanel("Add gallery photos to see market estimates."));
     if (ranked.length > limit) {
@@ -7306,7 +7750,9 @@ function renderAuctionBidderStatus(game, lot, sellerId) {
         if (person.id === "john") { const avatar = document.createElement("span"); avatar.className = "auctionBidderInitial"; avatar.textContent = "J"; avatar.setAttribute("aria-hidden", "true"); card.appendChild(avatar); }
         else card.appendChild(auctionProfilePhoto(person.avatarRef, person.name));
         const info = document.createElement("span"), name = document.createElement("strong"), status = document.createElement("small");
-        name.textContent = person.name; status.textContent = role; info.append(name, status); card.appendChild(info); strip.appendChild(card);
+        const cash = person.id === "john" ? game.remaining : game.balances[person.id];
+        name.textContent = person.name;
+        status.textContent = newerUI() && person.id!==sellerId ? (cash<=0?"No cash":role==="Out"?"Passed":role)+" · "+auctionMoney(cash||0) : role; info.append(name, status); card.appendChild(info); strip.appendChild(card);
     });
     return strip;
 }
@@ -8492,7 +8938,12 @@ function renderAuctionTradeInbox(ownerId) {
         const values = getAuctionTradeValues(), summaryValue = document.createElement("p");
         summaryValue.textContent = give.length && want.length ? `John offers ${give.length} photos · total value ${Math.round(give.reduce((sum, item) => sum + auctionTradeValue(item.ref, values), 0))}; asks for ${want.length} · total value ${Math.round(want.reduce((sum, item) => sum + auctionTradeValue(item.ref, values), 0))}.` : "Choose one or more photos from each side.";
         const send = document.createElement("button"); send.type = "button"; send.className = "adventurePrimary"; send.textContent = "Send offer to bidder"; send.disabled = !give.length || !want.length || Boolean(state.auctionTradeBusy); send.addEventListener("click", () => submitJohnAuctionTrade(ownerId, give.map((item) => item.ref), want.map((item) => item.ref)));
-        compose.append(summaryValue, send); section.appendChild(compose);
+        if(newerUI()){
+            const market=getAuctionMarketData(), total=list=>list.reduce((sum,item)=>sum+auctionMarketValue(item,market),0);
+            const cost=total(give), gain=total(want);
+            summaryValue.textContent="Market value · Give "+auctionMoney(cost)+" · Receive "+auctionMoney(gain)+" · Net "+(gain>=cost?"+":"−")+auctionMoney(Math.abs(gain-cost));
+        }
+    compose.append(summaryValue, send); section.appendChild(compose);
         const inter = document.createElement("label"); inter.className = "auctionTradeToggle"; const toggle = document.createElement("input"); toggle.type = "checkbox"; toggle.checked = Boolean(state.structure.settings.allowAuctionBotTrades);
         inter.append(toggle, document.createTextNode(" Allow proposed trades between bidders (your approval required)"));
         toggle.addEventListener("change", async () => { const value = toggle.checked; toggle.disabled = true; try { await saveAuctionChanges({ allowAuctionBotTrades: value }); render(); } catch (error) { console.error(error); toggle.checked = !value; alert("Could not save this setting locally."); } finally { toggle.disabled = false; } }); section.appendChild(inter);
@@ -8525,7 +8976,7 @@ function createAuctionRosterCard(item, ownerId, favoriteKeys, marketData) {
     const flamingHeart = flamingHeartForPhoto(item.ref);
     const card = auctionImageCard(item.ref, item.acquiredVia === "trade" ? "Acquired in a trade" : item.acquiredVia === "admin" ? "Transferred by admin" : item.acquiredVia === "black-heart" ? "Claimed from a Black Heart" : item.acquiredVia === "flaming-heart" ? "Flaming Heart reward" : item.acquiredVia === "flaming-heart-designation" ? "Claimed by designating a Flaming Heart" : item.acquiredVia === "bundle" ? `Bundle price share $${item.price}` : `Won for $${item.price}`);
     const estimate = auctionMarketValue(item, marketData), value = document.createElement("small");
-    value.textContent = `Market value: $${estimate.toLocaleString()}`; card.appendChild(value);
+    value.textContent = `Market value: $${estimate.toLocaleString()}`; card.appendChild(newerUI() ? photoEditorButton(value.textContent,()=>uiPhotoInfo(item.ref)) : value);
     const bidder = getAuctionBidders().find((entry) => entry.id === ownerId);
     if (bidder) { const fit = auctionInterestMatches(bidder, item.ref), details = document.createElement("details"); details.className = "auctionPhotoFit"; const summary = document.createElement("summary"); summary.textContent = `Taste fit: ${fit.factor >= 1.3 ? "strong" : fit.factor > 1 ? "some interest" : "no known match"} · ×${fit.factor.toFixed(2)}`; const text = document.createElement("p"); text.textContent = `${fit.matches.length ? `Matching interests: ${fit.matches.map((match) => `${match.label} (+${Math.round((match.weight - 1) * 100)}%)`).join(" · ")}.` : "No saved interests match the available information."}${fit.metadataLoaded ? "" : " Tags and reactions could not be checked until the original note loads."} This describes tastes, not the full bid or roster score.`; details.append(summary, text); card.appendChild(details); }
     if (bidder) { const key = auctionPhotoKey(item.ref), favorites = favoriteKeys || new Set(getAuctionPersonalFavorites(bidder).map(auctionPhotoKey)), selected = favorites.has(key), favorite = document.createElement("button"); favorite.type = "button"; favorite.textContent = selected ? "★ Remove personal favorite" : "☆ Make personal favorite"; favorite.setAttribute("aria-pressed", String(selected)); favorite.addEventListener("click", async () => { const current = getAuctionBidders().find((entry) => entry.id === ownerId); if (!current || !getAuctionOwnership().some((entry) => entry.ownerId === ownerId && auctionPhotoKey(entry.ref) === key)) return; const overrides = { ...(current.personality?.favoriteOverrides || {}) }, ownedKeys = new Set(getAuctionOwnership().filter((entry) => entry.ownerId === ownerId).map((entry) => auctionPhotoKey(entry.ref))); if (!selected && Object.entries(overrides).filter(([id, value]) => ownedKeys.has(id) && value === "favorite").length >= 5) { alert("Up to five photos can be manually pinned as favorites. Unpin one first."); return; } overrides[key] = selected ? "excluded" : "favorite"; favorite.disabled = true; try { await saveAuctionChanges({ auctionBidders: (state.structure.settings.auctionBidders || []).map((entry) => entry.id === ownerId ? { ...entry, personality: { ...(entry.personality || {}), favoriteOverrides: overrides } } : entry) }); if (state.activeView.type === "auctionOwner" && state.activeView.id === ownerId) renderMessages(); } catch (error) { console.error(error); favorite.disabled = false; alert("Could not save this favorite."); } }); card.appendChild(favorite); }
@@ -8782,14 +9233,20 @@ function renderAuctionOwnerChannel() {
     if (ownerId !== "john") { const rename = document.createElement("button"); rename.type = "button"; rename.textContent = "Rename bidder"; rename.addEventListener("click", () => renameAuctionBidder(ownerId)); page.appendChild(rename); }
     const tabs = document.createElement("div"); tabs.className = "blindAuctionActions auctionOwnerTabs";
     const pendingCount = getAuctionTrades().filter((trade) => trade.status === "pending" && (trade.fromOwnerId === ownerId || trade.toOwnerId === ownerId)).length + (state.structure.settings.auctionMarketProposals || []).filter((proposal) => proposal.serverId === getActiveServer()?.id && proposal.ownerId === ownerId && proposal.status === "pending").length;
-    [["roster", "Roster"], ["profile", "Profile & stats"], ["trades", `Pending trades${pendingCount ? ` (${pendingCount})` : ""}`]].forEach(([value, text]) => { const button = document.createElement("button"); button.type = "button"; button.textContent = text; button.setAttribute("aria-pressed", String((state.auctionOwnerTab || "roster") === value)); button.addEventListener("click", async () => { state.auctionOwnerTab = value; await ensureAuctionPhotoRefsLoaded(getAuctionViewRefs(ownerId, value)); if (state.activeView.type === "auctionOwner" && state.activeView.id === ownerId) renderMessages(); }); tabs.appendChild(button); });
+    (newerUI() ? [["roster","Portfolio"],["hearts","Hearts"],["profile","Statistics"],["trades","Trades ("+pendingCount+")"],["history","History"]] : [["roster", "Roster"], ["profile", "Profile & stats"], ["trades", `Pending trades${pendingCount ? ` (${pendingCount})` : ""}`]]).forEach(([value, text]) => { const button = document.createElement("button"); button.type = "button"; button.textContent = text; button.setAttribute("aria-pressed", String((state.auctionOwnerTab || "roster") === value)); button.addEventListener("click", async () => { state.auctionOwnerTab = value; await ensureAuctionPhotoRefsLoaded(getAuctionViewRefs(ownerId, value==="hearts"?"profile":value)); if (state.activeView.type === "auctionOwner" && state.activeView.id === ownerId) renderMessages(); }); tabs.appendChild(button); });
     page.appendChild(tabs);
+    if(newerUI() && ["hearts","history"].includes(state.auctionOwnerTab)) return uiProfileTab(page,ownerId);
     if (state.auctionOwnerTab === "trades") { page.appendChild(renderAuctionTradeInbox(ownerId)); els.messages.appendChild(page); return; }
     if (state.auctionOwnerTab === "profile") {
         const bidder = getAuctionBidders().find((item) => item.id === ownerId), history = getAuctionHistory();
         const participated = history.filter((round) => (round.bids || []).some((bid) => bid.id === ownerId));
         const wins = history.filter((round) => round.ownerId === ownerId);
         const profile = document.createElement("section"); profile.className = "auctionProfileDetail auctionCharacterProfile";
+    if(newerUI() && bidder) for(const goal of auctionGoalProgress(bidder)){
+            const label=uiNode("label",auctionGoalLabel(goal)+" · "+goal.count+"/"+goal.target);
+            const meter=uiNode("progress");meter.max=goal.target;meter.value=goal.count;
+            label.append(meter); profile.append(label);
+        }
         const hero = document.createElement("header"); hero.className = "auctionCharacterHero";
         if (bidder?.avatarRef) { const portrait = document.createElement("button"); portrait.type = "button"; portrait.className = "auctionProfilePortraitButton"; portrait.setAttribute("aria-label", `Expand ${bidder.name}'s profile photo`); portrait.appendChild(auctionProfilePhoto(bidder.avatarRef, bidder.name)); portrait.addEventListener("click", async () => { await ensureAuctionPhotoRefsLoaded([bidder.avatarRef]); const attachment = findAttachment(bidder.avatarRef); if (attachment) openImageViewer(attachment, `${bidder.name} profile photo`); else alert("The original portrait could not be located. It has not been deleted or replaced by this app update."); }); hero.appendChild(portrait); }
         const identity = document.createElement("div"); identity.className = "auctionCharacterIdentity";
@@ -8920,6 +9377,7 @@ function renderAuctionOwnerChannel() {
 
 function revealAuctionStage() {
     requestAnimationFrame(() => {
+        if (newerUI() && state.activeView.type === "blindAuction") { els.messages.scrollTop=0; return; }
         if (state.activeView.type === "blindAuction") document.querySelector(".auctionStage")?.scrollIntoView({ block: "start", inline: "nearest", behavior: "smooth" });
     });
 }
@@ -9024,6 +9482,7 @@ async function prepareAuctionPreview(desired, aiCount, serverId, consignmentMode
         if (consignmentMode) { const available = new Set(all.map((item) => auctionPhotoKey(item.ref))); const lots = getValidAuctionConsignments(serverId).filter((item) => available.has(auctionPhotoKey(item.ref))); if (lots.length < desired) throw new Error(`Only ${lots.length} valid visible consignment listings are available. List more photos in their owners' rosters, or lower the count.`); }
         else buildWeightedGameSelection(drawCandidates, ordinary, desired * auctionLotSize(auctionFormat.type), punishmentWeighted, censoredWeighted);
         game.count = desired; game.aiCount = aiCount;
+    uiRememberGame("blindAuction",game);
         game.pendingAuction = { serverId, desired, aiCount, bidderIds: ids, participantMode: mode, auctionFormat, manualFormat: Boolean(manualFormat), punishmentWeighted, censoredWeighted, consignmentMode, feePercent: consignmentMode ? getAuctionConsignmentSettings().feePercent : 0, vetoed: false };
         game.screen = "preview";
     } catch (error) { console.error(error); alert(error.message || "Could not prepare this auction."); }
@@ -9077,6 +9536,11 @@ async function acceptAuctionPreview(serverId) {
         const dialogue = nextAuctionDialogue({ dialogue: null }, activeBidders, {});
         const biddingMode = ["dutch", "sealed"].includes(plan.auctionFormat.type) ? plan.auctionFormat.type : "open";
         const newGame = { serverId, count: plan.desired, budget: starting.john, startBalances: starting, aiCount: plan.aiCount, bidders: activeBidders, balances: Object.fromEntries(prepared.map((item) => [item.id, starting[item.id]])), auctionId: newLocalGameRecordId(), sequence: lotGroups ? lotGroups.map((refs) => refs[0]) : selection.refs, lotGroups, consignmentLots, consignmentFeePercent: plan.feePercent || 0, biddingMode, bidRulesVersion: 3, autoPacingPaused: false, results: [], index: 0, secondChanceStart: null, remaining: starting.john, punishmentWeighted: plan.punishmentWeighted, censoredWeighted: plan.censoredWeighted, auctionFormat: structuredClone(plan.auctionFormat), moods, dialogue, dialogueCount: dialogue ? 1 : 0, lastDialogueRound: dialogue ? 0 : -10, visibleLimit: 10, pendingAuction: null, screen: "play" };
+        const startingMarket = getAuctionMarketData(serverId);
+        newGame.openingAssets = { ...balances };
+        for (const item of getAuctionOwnership()) {
+            if(Object.hasOwn(newGame.openingAssets,item.ownerId)) newGame.openingAssets[item.ownerId] += auctionMarketValue(item,startingMarket);
+        }
         newGame.openLot = biddingMode === "sealed" ? null : createOpenAuctionLot(newGame);
         await saveAuctionChanges(() => {
             const settings = state.structure.settings;
@@ -9094,6 +9558,7 @@ function renderBlindAuction() {
     if (state.blindAuction.serverId !== serverId) {
         stopAuctionSlideshow();
         state.blindAuction = { ...state.blindAuction, screen: "setup", serverId, sequence: [], lotGroups: null, results: [], openLot: null, pendingAuction: null, index: 0, secondChanceStart: null, saving: false, formatDraft: null };
+        if(newerUI()) uiLoadGame("blindAuction");
     }
     const game = state.blindAuction;
     const page = document.createElement("section"); page.className = `blindAuction auctionStage${game.screen === "play" ? " auctionStagePlaying" : ""}`;
@@ -9171,6 +9636,7 @@ function renderBlindAuction() {
         const profiles = document.createElement("p"); profiles.textContent = `${getAuctionBidders().length} existing personalities available.`;
         const stats = document.createElement("p"); const history = getAuctionHistory(); stats.textContent = `${history.length} auction rounds · ${history.filter((item) => item.ownerId).length} sales · ${getAuctionOwnership().length} currently owned photos in this server.`;
         const start = document.createElement("button"); start.type = "button"; start.className = "adventurePrimary"; start.textContent = "Preview auction";
+        if (newerUI()) start.dataset.quickStart="";
         start.disabled = Boolean(saved);
         start.addEventListener("click", async () => { const ids = personInputs.filter((input) => input.checked).map((input) => input.value), mode = participantMode.value, amount = mode === "manual" ? ids.length : Number(bots.value); if (mode === "manual" && (amount < 1 || amount > 8)) { alert("Choose 1 to 8 personalities."); return; } start.disabled = true; start.textContent = "Preparing…"; try { await prepareAuctionPreview(Number(count.value), amount, serverId, Boolean(consignmentToggle?.checked), { mode, ids }, game.formatDraft); } finally { start.disabled = Boolean(getSavedAuctionSession(serverId)); start.textContent = "Preview auction"; } });
         const reset = document.createElement("button"); reset.type = "button"; reset.textContent = "Admin: release all auctioned photos";
@@ -9185,7 +9651,12 @@ function renderBlindAuction() {
             return { ...releaseAuctionOwnershipPatch(serverId), auctionBalances: balances, auctionSessions: sessions, auctionTrades: invalidateAuctionTradesForRefs(serverId, refs), auctionMarketProposals: invalidateAuctionMarketProposals(serverId, refs) };
         }); render(); } catch (error) { console.error(error); alert("Could not save the reset. Auction data was not changed."); } });
         const resetNote = document.createElement("p"); resetNote.textContent = "Release all removes auction ownership in this server but keeps balances and any unfinished auction. Fresh auction slate also clears this server’s balances and discards its unfinished auction. Both expire affected pending trades; original photos, profiles and completed history remain.";
-        page.append(options, economyInfo, weights, stats, profiles, start, resetNote, reset, fresh);
+        if (newerUI()) {
+            const advanced = [...options.children].slice(2);
+            const extra=uiGroup("Advanced options",...advanced,weights,economyInfo,stats);
+            if(!getAuctionBidders().length) page.append(settingsLink);
+            page.append(options,profiles,start,extra,uiGroup("Administration",resetNote,reset,fresh));
+        } else page.append(options, economyInfo, weights, stats, profiles, start, resetNote, reset, fresh);
     } else if (game.screen === "preview") {
         const plan = game.pendingAuction;
         if (!plan || plan.serverId !== serverId) { game.pendingAuction = null; game.screen = "setup"; renderMessages(); return; }
@@ -9344,12 +9815,14 @@ function renderBlindAuction() {
             } catch (error) { console.error("Could not end auction:", error); alert("The auction could not be ended locally. Completed sales are saved, and the auction remains available."); }
             finally { game.saving = false; render(); }
         }); page.append(figure, controls, end);
+    if (newerUI()) controls.prepend(uiNode("strong","Available "+auctionMoney(game.remaining)+" · "+(game.biddingMode==="dutch" ? "Ask "+auctionMoney(game.openLot?.ask||0) : game.biddingMode==="sealed"?"Sealed bid":"Current bid "+auctionMoney(game.openLot?.highBid||0)),"uiBid"));
     } else if (game.screen === "slideshow") {
         const show = game.slideshow, item = show?.items[show.index];
         if (item) { intro.textContent = `${show.index + 1} of ${show.items.length} · ${getAuctionOwnerName(item.ownerId)} · ${show.seconds} seconds · ${show.bpm} BPM`; const card = auctionImageCard(item.ref, "Tap the photo to expand"); card.classList.add("auctionSlideshowPhoto"); page.appendChild(card); }
         const stop = document.createElement("button"); stop.textContent = "Stop slideshow"; stop.addEventListener("click", () => { stopAuctionSlideshow(); renderMessages(); }); page.appendChild(stop);
     } else {
-        const johnSpent = game.results.reduce((total, lot) => total + (lot.ownerId === "john" ? lot.price : 0), 0);
+        if(newerUI()) page.append(uiRecap(game));
+    const johnSpent = game.results.reduce((total, lot) => total + (lot.ownerId === "john" ? lot.price : 0), 0);
         intro.innerHTML = `<h3>Auction results</h3><p>${game.results.length} rounds · John spent $${johnSpent}. Completed sales, balances, and auction stats are saved locally.</p>`;
         const flaming = getAuctionFlamingHearts().filter((heart) => heart.auctionId === game.auctionId);
         if (flaming.length) {
@@ -9512,7 +9985,10 @@ async function saveTournamentBracketPicture(game, button) {
 function renderTournament() {
     const game = state.tournament;
     const serverId = getActiveServer()?.id;
-    if (game.serverId !== serverId) Object.assign(game, { screen: "setup", selected: [], round: [], nextRound: [], wins: {}, serverId, visibleLimit: 10, sourceChannelId: "" });
+    if (game.serverId !== serverId) {
+        Object.assign(game, { screen: "setup", selected: [], round: [], nextRound: [], wins: {}, serverId, visibleLimit: 10, sourceChannelId: "" });
+        if (newerUI()) uiLoadGame("tournament");
+    }
     const page = document.createElement("section");
     page.className = "thisOrThatChannel";
     const intro = document.createElement("section");
@@ -9572,10 +10048,12 @@ function renderTournament() {
             try {
                 const selection = buildWeightedGameSelection(allCandidates, game.selected, game.size, game.punishmentWeighted, game.censoredWeighted);
                 game.weightedEntries = selection.weightedEntries;
-                startTournamentBracket(selection.refs, game.seeded); renderMessages(); els.messages.scrollTop = 0;
+                uiRememberGame("tournament",game);
+    startTournamentBracket(selection.refs, game.seeded); renderMessages(); els.messages.scrollTop = 0;
             } catch (error) { alert(error.message); }
         });
         page.append(sourceLabel, size, seedLabel, thirdLabel, weighted, weightedHelp, status, gallery, more, random, start);
+        if (newerUI()) { start.dataset.quickStart=""; random.dataset.randomDraw=""; }
     } else if (game.screen === "bracket") {
         intro.innerHTML = game.matches.length
             ? "<h3>Tournament bracket</h3><p>Review the results and upcoming matches before continuing.</p>"
@@ -12273,6 +12751,287 @@ function rouletteCardChannels(serverId) {
         .flatMap((category) => category.channels.filter((channel) => !channel.hidden && !isGalleryChannel(channel) && !isRouletteCardChannel(channel))) || [];
 }
 
+function rouletteCategory(type) {
+    return { id: crypto.randomUUID(), type, title: ROULETTE_CARD_TYPES.get(type),
+        entries: type === "task" ? [] : [createRouletteCardEntry(type)] };
+}
+
+// Playlist records contain ordered message IDs only. Resolve their covers at play time.
+function rouletteExtras(serverId, options, onChange) {
+    const panel = uiNode("dialog",null,"photoCopyEditor rouletteExtras");
+    panel.setAttribute("aria-label","Modes & playlists");
+    const tools=uiNode("fieldset"), lists=uiNode("fieldset"), feedback=uiNode("p");
+    const trigger=photoEditorButton("Modes & playlists",open);
+    const modes={};
+    function mode(key,title,hint) {
+        const input=photoEditorInput("checkbox",false), label=uiNode("label",null,"rouletteOption");
+        label.append(input,uiNode("strong",title),uiNode("small",hint));
+        tools.append(label);
+        modes[key]=input;
+    }
+    mode("escalate","Escalation","Each additional roll adds 5 BPM and 2 seconds, up to +50 BPM and +20 seconds.");
+    mode("near","Near misses","With Explode on, a miss within 5 percentage points lights up the ticker and plays a chime.");
+    mode("mystery","Mystery","Reveal one result at a time.");
+    mode("jackpot","Jackpot","On a lucky roll, replace the tempo and timer and add a bonus task. Explosions take priority.");
+    const special=uiNode("div",null,"rouletteSpecial");
+    const odds=photoEditorField(special,"Chance (%)",photoEditorInput("number",3,{min:1,max:100}));
+    const tempo=photoEditorField(special,"BPM",photoEditorInput("number",140,{min:20,max:300}));
+    const seconds=photoEditorField(special,"Seconds",photoEditorInput("number",45,{min:1,max:7200}));
+    const task=photoEditorField(special,"Bonus task",photoEditorInput("text","Choose a favorite photo",{maxLength:240}));
+    special.hidden=true;
+    modes.jackpot.onchange=()=>special.hidden=!modes.jackpot.checked;
+    tools.append(special);
+    const pick=photoEditorField(lists,"Auto-reroll playlist",uiNode("select"));
+    const name=photoEditorField(lists,"Playlist name",photoEditorInput("text","",{placeholder:"New playlist",maxLength:60}));
+    const cards=uiNode("div",null,"rouletteListCards"), actions=uiNode("div",null,"photoEditorActions");
+    const saved=()=>state.structure.settings.rouletteLists?.[serverId] || [];
+    let ids=[], pool=[], selection="", level=0;
+    const remove=photoEditorButton("Delete",()=>save(true));
+    const saveList=photoEditorButton("Save playlist",()=>save(false));
+    actions.append(saveList,remove);
+    lists.append(uiNode("small","Select cards in play order. Saving or choosing a playlist enables auto-reroll and cycling."),cards,actions,feedback);
+    feedback.setAttribute("role","status");
+    function choose(id) {
+        const list=saved().find(p=>p.id===id);
+        pick.replaceChildren(new Option("All cards / new playlist",""),...saved().map(p=>new Option(p.name,p.id)));
+        pick.value=list?.id || "";
+        name.value=list?.name || "";
+        ids=(list?.ids||[]).filter(id=>pool.some(item=>item.ref.messageId===id));
+        remove.hidden=!list;
+        feedback.textContent="";
+        cards.replaceChildren();
+        for(const item of pool) {
+            const id=item.ref.messageId, label=uiNode("label"), rank=uiNode("b");
+            const input=photoEditorInput("checkbox",ids.includes(id));
+            input.value=id;
+            input.onchange=()=>{ ids=input.checked ? [...ids,id] : ids.filter(key=>key!==id); order(); };
+            label.append(input,rank,uiNode("span",item.card.title || item.image.name || "Untitled card"));
+            cards.append(label);
+        }
+        if(!pool.length) cards.textContent="Save a card to #roulettes to build a playlist.";
+        order();
+    }
+    function order() {
+        for(const label of cards.querySelectorAll("label")) {
+            const index=ids.indexOf(label.firstChild.value);
+            label.querySelector("b").textContent=index<0 ? "–" : index+1;
+        }
+        saveList.disabled=!ids.length;
+    }
+    pick.onchange=()=>choose(pick.value);
+    async function save(deleting) {
+        const id=pick.value || crypto.randomUUID();
+        const record={id,name:name.value.trim(),ids:[...ids]};
+        if(!deleting && !record.name) { feedback.textContent="Enter a playlist name."; name.focus(); return; }
+        if(deleting && !confirm("Delete this playlist? The cards will stay in #roulettes.")) return;
+        lists.disabled=done.disabled=true;
+        try {
+            await saveAuctionChanges(()=>({rouletteLists:{...state.structure.settings.rouletteLists,
+                [serverId]:[...saved().filter(p=>p.id!==id),...(deleting ? [] : [record])]}}));
+            choose(deleting ? "" : id);
+            feedback.textContent=deleting ? "Playlist deleted." : "Saved. Choose Done to play this list.";
+        } catch(e) {feedback.textContent=e.message;}
+        finally { lists.disabled=done.disabled=false; }
+    }
+    function finish() {
+        if(!lists.disabled) selection=pick.value;
+        if(selection) {
+            options.auto.checked=options.cycle.checked=true;
+            options.auto.onchange();
+        }
+        const count=Object.values(modes).filter(input=>input.checked).length;
+        trigger.textContent=(saved().find(p=>p.id===selection)?.name || "Modes & playlists")+(count ? " · "+count+" on" : "");
+        if(!modes.escalate.checked) level=0;
+        pool=[];
+        panel.remove();
+        if(trigger.isConnected) onChange();
+    }
+    const done=photoEditorButton("Done",()=>panel.close());
+    panel.append(uiNode("h2","Roulette modes"),tools,lists,done);
+    panel.addEventListener("close",finish);
+    panel.oncancel=e=>{if(done.disabled)e.preventDefault();};
+    async function open() {
+        document.body.append(panel);
+        panel.showModal();
+        panel.scrollTop=0;
+        lists.disabled=true;
+        cards.textContent="Loading cards…";
+        try {
+            const available=await roulettePlaylist(serverId);
+            if(!panel.open) return;
+            pool=available;
+            choose(selection);
+            lists.disabled=false;
+        } catch(e) { cards.textContent="Could not load cards. "+e.message; }
+    }
+    function number(input,fallback) {
+        return Math.max(+input.min,Math.min(+input.max,Math.round(+input.value)||fallback));
+    }
+    return {trigger,modes,
+        reset(){level=0;},
+        selected(){return options.cycle.checked && options.auto.checked && saved().find(item=>item.id===selection);},
+        apply(categories,explosion) {
+            const jackpot=!explosion && modes.jackpot.checked && Math.random()*100<number(odds,3);
+            const n=modes.escalate.checked ? Math.min(level++,10) : 0;
+            if(jackpot) {
+                for(const type of ["bpm","duration"]) if(!categories.some(c=>c.type===type)) categories.push(rouletteCategory(type));
+                categories.push({...rouletteCategory("task"),title:"Jackpot",entries:[{text:task.value.trim()||"Bonus round"}]});
+            }
+            const labels=[];
+            for(const c of categories) {
+                if(!["bpm","duration"].includes(c.type) || !(n||jackpot)) continue;
+                const bpm=c.type==="bpm", delta=n*(bpm?5:2), limit=ROULETTE_NUMBER_LIMITS[c.type][1];
+                const target=bpm ? number(tempo,140) : number(seconds,45);
+                const adjust=v=>jackpot ? target : Math.min(limit,v+delta);
+                c.entries=c.entries.map(e=>({...e,min:adjust(e.min),max:adjust(e.max)}));
+                labels.push("+"+delta+(bpm?" BPM":"s"));
+            }
+            return jackpot ? "★ Jackpot" : labels.length ? "Escalation · "+labels.join(" · ") : "";
+        }
+    };
+}
+
+function rouletteNearMiss(meter) {
+    meter.textContent+=" · Near miss!";
+    if(!matchMedia("(prefers-reduced-motion: reduce)").matches)
+        meter.animate([{background:"#b65d22",color:"#fff"},{background:"#663041",color:"#fff"}],{duration:750});
+    try {
+        const audio=metronomeContext ||= new (window.AudioContext || window.webkitAudioContext)();
+        void audio.resume().catch(()=>{});
+        const tone=audio.createOscillator(), volume=audio.createGain(), start=audio.currentTime;
+        tone.frequency.setValueAtTime(660,start);
+        tone.frequency.setValueAtTime(440,start+.105);
+        volume.gain.setValueAtTime(.065,start);
+        volume.gain.exponentialRampToValueAtTime(.001,start+.37);
+        tone.connect(volume).connect(audio.destination);
+        tone.start(start); tone.stop(start+.38);
+    } catch { /* The ticker still works when audio is unavailable. */ }
+}
+
+function roulettePlayOptions() {
+    const bar = uiNode("div",null,"roulettePlayOptions");
+    function toggle(label, checked = false) {
+        const wrapper = uiNode("label"), input = photoEditorInput("checkbox",checked);
+        wrapper.append(input,label);
+        bar.append(wrapper);
+        return input;
+    }
+    const auto = toggle("Auto-reroll"), cycle = toggle("Cycle #roulettes",true), explode = toggle("Explode");
+    const step = photoEditorField(bar,"Step (%)",photoEditorInput("number",5,{min:1,max:100,step:1}));
+    const meter = uiNode("output",null,"rouletteChance");
+    meter.setAttribute("aria-live","polite");
+    let chance = 0;
+    function sync() {
+        cycle.parentElement.hidden = !auto.checked;
+        step.parentElement.hidden = meter.hidden = !explode.checked;
+        meter.textContent = "Explosion · " + chance + "%";
+        meter.style.setProperty("--risk",chance+"%");
+    }
+    auto.onchange = sync;
+    explode.onchange = () => { chance=0; sync(); };
+    step.onchange = () => { step.value = Math.max(1, Math.min(100, Math.round(Number(step.value)||5))); };
+    sync();
+    return {bar,auto,cycle,meter,explode,
+        check() {
+            this.near=false;
+            if (!explode.checked) return false;
+            step.onchange();
+            chance=Math.min(100,chance+Number(step.value));
+            sync();
+            const margin=Math.random()*100-chance;
+            this.near=margin>=0 && margin<5;
+            return margin<0;
+        },
+        reset() { chance=0; sync(); }
+    };
+}
+
+// Only the initial roll decides the result. Animation never consumes game randomness.
+async function animateRouletteRoll(strip, panels, results, active, mystery=false) {
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const frames = reduced ? 1 : 15;
+    const dice = results.map((result,i)=>{
+        const slot=uiNode("span",null,"rouletteDie");
+        const cube=uiNode("b"), text=uiNode("span");
+        cube.setAttribute("aria-hidden","true");
+        for (const face of ["⚀","⚁","⚂","⚃","⚄","⚅"]) cube.append(uiNode("i",face));
+        slot.append(cube,text);
+        const rows=panels.children[i].querySelectorAll("li");
+        const count=result.category.entries.length;
+        const panel=panels.children[i];
+        const stop=frames + (mystery ? i*6 : reduced ? 0 : Math.min(6,i));
+        return {slot,paint(tick){
+            if(tick>stop) return;
+            const left=stop-tick;
+            if(mystery) {
+                panel.classList.toggle("mysteryPending",left>0);
+                panel.querySelector("ol").inert=left>0;
+                if(left>0) {
+                    cube.firstChild.textContent="?";
+                    if(!reduced) cube.style.transform="rotateX("+(left*48)+"deg) rotateY("+(left*36)+"deg)";
+                    text.textContent=rouletteCardCategoryTitle(result.category)+" · ?";
+                    return;
+                }
+            }
+            const index=(result.index+left)%count;
+            const entry=result.category.entries[index];
+            const range=["bpm","duration"].includes(result.category.type);
+            const value=range ? (left ? entry.min+(result.value+left)%(entry.max-entry.min+1) : result.value) : index+1;
+            const number=index+1;
+            cube.firstChild.textContent=number<=6 ? String.fromCodePoint(0x267f+number) : number;
+            cube.style.transform="rotateX("+(left*48)+"deg) rotateY("+(left*36)+"deg)";
+            const unit=result.category.type==="duration" ? "s" : "";
+            text.textContent=rouletteCardCategoryTitle(result.category)+" · "+(range ? value+unit : "#"+number);
+            slot.classList.toggle("settled",!left);
+            rows.forEach((row,j)=>{
+                row.classList.toggle("isRolled",j===index);
+                if (range) row.textContent=j===index ? value+(result.category.type==="bpm"?" BPM":" sec") : rouletteCardEntryText(result.category.type,result.category.entries[j]);
+            });
+        },stop};
+    });
+    strip.replaceChildren(...dice.map(d=>d.slot));
+    const last=dice.at(-1).stop;
+    for(let tick=reduced ? frames : 0;tick<=last && active();tick++) {
+        for(const die of dice) die.paint(tick);
+        if(tick<last) await new Promise(done=>setTimeout(done,42+Math.min(tick,15)*3));
+    }
+}
+
+async function roulettePlaylist(serverId) {
+    const list=[];
+    for(const channel of allChannels(getActiveServer()).filter(c=>isRouletteCardChannel(c) && !c.hidden && !getChannelCategory(c.id)?.hidden)) {
+        if(getChannelServer(channel.id)?.id!==serverId) continue;
+        for(const message of await getChannelMessages(channel.id)){
+            const card=getRouletteCard(message), image=message.attachments?.[0];
+            if(!card?.categories.length || !image || !(image.blob||image.dataUrl) || !shouldShowAttachment(image)) continue;
+            if(card.categories.some(c=>!c.entries.length || c.entries.some(entry=>rouletteEntryError(c.type,entry)))) continue;
+            list.push({card,image,ref:{messageId:message.id,channelId:channel.id,attachmentId:image.id}});
+        }
+    }
+    return list;
+}
+
+function withRouletteReaction(message,emoji) {
+    return {...message, reactions:[...new Set([...(message.reactions||[]),emoji])],
+        reactionEvents:[...(message.reactionEvents||[]),{emoji,at:new Date().toISOString(),messageId:message.id}]};
+}
+async function saveRouletteReaction(ref,emoji) {
+    const location=await getMessageLocation(ref.messageId,ref.channelId);
+    if(!location?.message.attachments?.some(a=>a.id===ref.attachmentId)) return false;
+    const {channelId,message}=location;
+    const next=withRouletteReaction(message,emoji);
+    await saveChannelMessage(channelId,next);
+    const cached=state.messagesByChannel.get(channelId);
+    if(cached) state.messagesByChannel.set(channelId,cached.map(m=>m.id===message.id?next:m));
+    state.relocatedMessages.set(message.id,{channelId,message:next});
+    els.messages.querySelectorAll(".message[data-message-id]").forEach(article=>{
+        if(article.dataset.messageId===message.id && article.dataset.sourceChannelId===channelId) renderMessageReactions(article,next);
+    });
+    refreshRenderedPhotoReactions(message.id,channelId,next);
+    renderChannels();
+    return true;
+}
+
 function createRouletteCardEntry(type) {
     switch (type) {
         case "channel": return { channelId: "*" };
@@ -12461,7 +13220,7 @@ function setRouletteCardImage(image, attachment) {
     return () => { if (url) URL.revokeObjectURL(url); };
 }
 
-async function saveRouletteCard(serverId, cover, card, channelId, messageId) {
+async function saveRouletteCard(serverId, cover, card, channelId, messageId, reactions=[]) {
     const current = messageId ? await getChannelMessage(channelId, messageId) : null;
     if (messageId && !current) throw new Error("This card was removed or moved. Reopen it from the channel.");
     const oldCover = current?.attachments?.[0];
@@ -12474,7 +13233,8 @@ async function saveRouletteCard(serverId, cover, card, channelId, messageId) {
         size: cover.size, blob: cover.blob, dataUrl: cover.dataUrl
     };
     const text = String(card.title || "").trim() || "Roulette card";
-    const message = current ? { ...current, text, tags: extractTags(text), attachments: [attachment] } : createMessage(text, [attachment]);
+    let message = current ? { ...current, text, tags: extractTags(text), attachments: [attachment] } : createMessage(text, [attachment]);
+    for (const emoji of reactions) message=withRouletteReaction(message,emoji);
     message.rouletteCard = structuredClone({ ...card, title: text });
     await saveChannelMessage(channel.id, message);
     const cached = state.messagesByChannel.get(channel.id);
@@ -12488,18 +13248,27 @@ async function saveRouletteCard(serverId, cover, card, channelId, messageId) {
     return { message, channel };
 }
 
-function openRouletteCardEditor({ message = null, channelId = null, photo = null, editing = true } = {}) {
+function openRouletteCardEditor({ message = null, channelId = null, photo = null, sourceRef = null, editing = true } = {}) {
     if (!state.ready || !state.isUnlocked || document.querySelector(".rouletteCardEditor[open]")) return;
     const serverId = getChannelServer(channelId)?.id || getActiveServer()?.id;
     if (!serverId) return;
     const saved = getRouletteCard(message);
-    const card = saved ? structuredClone(saved) : { version: 1, title: "", categories: [] };
+    const card = saved ? structuredClone(saved) : { version: 1, title: "", categories: ["bpm","duration"].map(rouletteCategory) };
     let cover = photo || message?.attachments?.[0] || null, messageId = message?.id || null;
     let destination = null;
     const channels = rouletteCardChannels(serverId);
     let pickerChannelId = [channelId, getActiveChannel()?.id].find((id) => channels.some((channel) => channel.id === id));
     let busy = "", results = [], releaseCover = () => {};
     let tracksRequest = null;
+    let savedCoverId=message?.attachments?.[0]?.id, playing=null, queue=[], generation=0, running=false;
+    const pendingReactions=[];
+    const options=roulettePlayOptions(), extras=rouletteExtras(serverId,options,update);
+    options.cycle.addEventListener("change",update);
+    options.auto.addEventListener("change",update);
+    options.bar.append(extras.trigger);
+    let outcome="";
+    const dice=uiNode("div",null,"rouletteDice");
+    dice.setAttribute("aria-label","Dice results");
 
     const dialog = document.createElement("dialog"), header = document.createElement("header"), heading = document.createElement("h2");
     const body = document.createElement("div"), builder = document.createElement("section"), footer = document.createElement("footer");
@@ -12507,14 +13276,14 @@ function openRouletteCardEditor({ message = null, channelId = null, photo = null
     const board = createRouletteCardSurface(), preview = document.createElement("div");
     board.panels.setAttribute("aria-live", "polite");
     dialog.className = "photoCopyEditor rouletteCardEditor";
-    const close = photoEditorButton("Close", () => dialog.close());
+    const close = photoEditorButton("Close", () => running ? leave() : dialog.close());
     const back = photoEditorButton("Back to editor", () => {
         results = [];
         status.textContent = "";
         update();
         roll.focus({ preventScroll: true });
     });
-    header.append(heading, back, close);
+    header.append(heading, back, close,options.meter,options.bar);
     status.setAttribute("role", "status");
     body.className = "rouletteCardEditorBody";
     builder.className = "rouletteCardBuilder";
@@ -12526,10 +13295,10 @@ function openRouletteCardEditor({ message = null, channelId = null, photo = null
 
     const coverActions = document.createElement("div");
     const chooseCover = photoEditorButton("Choose workspace photo", () => {
-        openPhotoEditorWorkspacePicker(serverId, pickerChannelId, (attachment, selectedChannel) => {
+        openPhotoEditorWorkspacePicker(serverId, pickerChannelId, (attachment, selectedChannel,ref) => {
             if (!dialog.open) return;
             pickerChannelId = selectedChannel;
-            setCover(attachment);
+            setCover(attachment,ref);
         });
     });
     const coverInput = photoEditorInput("file", "", { accept: "image/*" });
@@ -12546,7 +13315,7 @@ function openRouletteCardEditor({ message = null, channelId = null, photo = null
     });
     coverActions.className = "rouletteCardPhotoActions";
     coverActions.append(chooseCover, photoEditorButton("From device", () => coverInput.click()), coverInput);
-    preview.append(board.surface, coverActions);
+    preview.append(dice,board.surface, coverActions);
     body.append(preview);
 
     const title = photoEditorField(builder, "Card name", photoEditorInput("text", card.title, { placeholder: "Optional", maxLength: 100 }));
@@ -12558,8 +13327,8 @@ function openRouletteCardEditor({ message = null, channelId = null, photo = null
     builder.append(addHeading, choices, hint, categories);
     if (editing) body.append(builder);
 
-    const roll = photoEditorButton("Roll dice", rollCard);
-    const start = photoEditorButton("Start round", () => openRouletteCardRound(cover, results));
+    const roll = photoEditorButton("Roll dice", () => rollCard());
+    const start = photoEditorButton("Start round", playRound);
     start.className = "roulettePrimary";
     const save = photoEditorButton("Save to #roulettes", saveCard);
     const openSaved = photoEditorButton("Open #roulettes", () => {
@@ -12576,31 +13345,41 @@ function openRouletteCardEditor({ message = null, channelId = null, photo = null
     function update() {
         const rolled = results.length > 0;
         const building = editing && !rolled;
-        heading.textContent = building ? (messageId ? "Edit roulette card" : "New roulette card") : String(card.title || "").trim() || "Roulette card";
+        heading.textContent = building ? (messageId ? "Edit roulette card" : "New roulette card") : String((playing?.card || card).title || "").trim() || "Roulette card";
         dialog.setAttribute("aria-label", heading.textContent);
         dialog.classList.toggle("isPlayingCard", !building);
         builder.hidden = !building;
         builder.inert = Boolean(busy);
-        back.hidden = !editing || !rolled;
+        close.textContent=running ? "Leave" : "Close";
+        options.bar.hidden=running;
+        options.bar.inert=Boolean(busy);
+        dice.hidden=!rolled;
+        actions.hidden=running;
+        back.hidden = running || !editing || !rolled;
         back.disabled = Boolean(busy);
         close.disabled = busy === "Saving";
         coverActions.hidden = !building;
         coverActions.inert = Boolean(busy);
-        preview.classList.toggle("needsPhoto", !cover);
-        board.surface.hidden = !cover;
+        const hasPhoto=rolled ? !!playing?.image : !!cover;
+        preview.classList.toggle("needsPhoto", !hasPhoto);
+        board.surface.hidden = !hasPhoto;
         chooseCover.textContent = cover ? "Change photo" : "Choose workspace photo";
 
         roll.textContent = rolled ? "Roll again" : "Roll dice";
         roll.classList.toggle("roulettePrimary", !rolled);
-        roll.disabled = Boolean(busy) || !cover || !card.categories.length;
+        const missing=!cover || !card.categories.length;
+        roll.disabled = Boolean(busy) || (missing && !extras.selected());
+        if(extras.selected() && missing) roll.textContent="Play playlist";
         start.hidden = !rolled;
         start.disabled = Boolean(busy);
         save.textContent = messageId ? "Save changes" : "Save to #roulettes";
-        save.disabled = roll.disabled;
+        save.disabled = Boolean(busy) || missing;
         save.hidden = Boolean(destination);
         openSaved.hidden = !destination;
         openSaved.disabled = Boolean(busy);
-        renderRouletteCardPanels(board.panels, card, results);
+        const display=rolled ? { categories:results.map(r=>r.category) } : card;
+        board.panels.setAttribute("aria-live",busy==="Rolling" ? "off" : "polite");
+        renderRouletteCardPanels(board.panels,display,busy==="Rolling" ? [] : results);
     }
 
     function changeCard() {
@@ -12609,7 +13388,9 @@ function openRouletteCardEditor({ message = null, channelId = null, photo = null
         update();
     }
 
-    function setCover(attachment) {
+    function setCover(attachment,ref=null) {
+        pendingReactions.length=0;
+        sourceRef=ref;
         cover = attachment;
         releaseCover();
         releaseCover = setRouletteCardImage(board.image, cover);
@@ -12621,10 +13402,7 @@ function openRouletteCardEditor({ message = null, channelId = null, photo = null
         for (const [type, label] of ROULETTE_CARD_TYPES) {
             if (type !== "task" && card.categories.some((category) => category.type === type)) continue;
             const button = photoEditorButton(label, () => {
-                const category = {
-                    id: crypto.randomUUID(), type, title: label,
-                    entries: type === "task" ? [] : [createRouletteCardEntry(type)]
-                };
+                const category = rouletteCategory(type);
                 card.categories.push(category);
                 const details = renderCategory(category);
                 details.open = true;
@@ -12854,19 +13632,136 @@ function openRouletteCardEditor({ message = null, channelId = null, photo = null
         return true;
     }
 
-    async function rollCard() {
-        if (!readyForAction()) return;
-        busy = "Rolling";
-        results = rollRouletteCardDice(card);
-        status.textContent = "Rolling dice…";
+    // The editable draft stays intact while automatic playback visits other cards.
+    function original() {
+        const ref=messageId && cover.id===savedCoverId ? {messageId,channelId,attachmentId:cover.id} : sourceRef;
+        return {card,image:cover,ref};
+    }
+    function switchCard(item) {
+        playing=item;
+        releaseCover();
+        releaseCover=setRouletteCardImage(board.image,item.image);
+    }
+    function leave() {
+        generation++;
+        busy="";
+        running=false;
+        options.auto.checked=false;
+        options.auto.onchange();
+        options.reset();
+        extras.reset();
+        outcome="";
+        queue=[];
+        results=[];
+        switchCard(original());
+        status.textContent="";
         update();
-        body.scrollTop = 0;
-        await Promise.all(results.map((result) => resolveRouletteCardResult(result, serverId)));
-        if (!dialog.open) return;
-        busy = "";
-        status.textContent = results.map(({ issue }) => issue).filter(Boolean).join(" ");
-        update();
-        start.focus({ preventScroll: true });
+    }
+    async function firstCard(active) {
+        const list=extras.selected();
+        if(!list) { playing=original(); return; }
+        const pool=await roulettePlaylist(serverId);
+        if(!active()) return;
+        const lookup=new Map(pool.map(item=>[item.ref.messageId,item]));
+        queue=list.ids.map(id=>lookup.get(id)).filter(Boolean);
+        if(!queue.length) throw new Error("No available cards in this playlist. Edit it in Modes & playlists.");
+        switchCard(queue[0]);
+    }
+    async function nextCard(active) {
+        if (!options.cycle.checked) return;
+        if(!queue.length) {
+            const list=await roulettePlaylist(serverId);
+            if(!active()) return;
+            const index=list.findIndex(item=>item.ref.messageId===messageId);
+            if(index>=0) list.splice(index,1,original());
+            else list.unshift(original());
+            queue=index<0 ? list : [...list.slice(index),...list.slice(0,index)];
+        }
+        queue.push(queue.shift());
+        switchCard(queue[0]);
+    }
+    async function explodeCard(active) {
+        const hit=playing, heart=hit.ref && flamingHeartForPhoto(hit.ref);
+        const audioTrackId=heart?.audioTrackId || randomItem(await getFlamingHeartAudioChoices());
+        if(!active()) return;
+        running=false;
+        options.auto.checked=false;
+        options.auto.onchange();
+        status.textContent="Explosion · React in Heart Zone";
+        openFlamingHeartZone(board.image,{heart,attachment:hit.image,reveal:hit,
+            roulette:{audioTrackId,react:async emoji=>{
+                if(hit.ref && await saveRouletteReaction(hit.ref,emoji)) return;
+                if(hit.card===card) pendingReactions.push(emoji);
+            },done:()=>{
+                if(!dialog.open) return;
+                leave();
+                status.textContent="Explosion ended the run. "+(pendingReactions.length ? "Save the card to keep your reaction." : "Reaction saved.");
+            }}
+        });
+    }
+    function playRound() {
+        const auto=options.auto.checked;
+        if(auto && extras.selected() && !running) { void rollCard(); return; }
+        running=auto;
+        if(auto) {
+            // Auto can also be enabled after a manual roll of a card without a timer.
+            if (!results.some(r=>r.category.type==="duration")) {
+                results.push(...rollRouletteCardDice({categories:[rouletteCategory("duration")]}));
+            }
+            update();
+        }
+        openRouletteCardRound(playing.image,results,{
+            auto, outcome, risk:options.explode.checked ? options.meter.textContent : "",
+            onClose:elapsed=>{
+                if(!dialog.open || !state.isUnlocked || !auto) return;
+                if(elapsed && running) void rollCard(true);
+                else leave();
+            }
+        });
+    }
+    async function rollCard(advance=false) {
+        if(!advance && (busy || (!extras.selected() && !readyForAction()))) return;
+        const id=++generation;
+        const active=()=>dialog.open && state.isUnlocked && id===generation;
+        running=options.auto.checked;
+        busy="Rolling";
+        try {
+            if(advance) await nextCard(active);
+            else if(extras.selected()) {
+                update();
+                await firstCard(active);
+            }
+            else playing=original();
+            if(!active()) return;
+            const rollCategories=structuredClone(playing.card.categories);
+            if(running && !rollCategories.some(c=>c.type==="duration")) rollCategories.push(rouletteCategory("duration"));
+            const explosion=options.check();
+            outcome=extras.apply(rollCategories,explosion);
+            results=rollRouletteCardDice({categories:rollCategories});
+            status.textContent="Rolling dice…";
+            update();
+            body.scrollTop=0;
+            await Promise.all([
+                animateRouletteRoll(dice,board.panels,results,active,extras.modes.mystery.checked),
+                ...results.map(result=>resolveRouletteCardResult(result,serverId))
+            ]);
+            if(!active()) return;
+            void recordActivity("rolls",null,serverId);
+            if(options.near && extras.modes.near.checked) rouletteNearMiss(options.meter);
+            status.textContent=[outcome,...results.map(r=>r.issue)].filter(Boolean).join(" ");
+            busy=explosion ? "Explosion" : "";
+            update();
+            if(explosion) {
+                await explodeCard(active);
+            } else if(running) {
+                await new Promise(done=>setTimeout(done,900));
+                if(active()) playRound();
+            } else start.focus({preventScroll:true});
+        } catch(error) {
+            if(!active()) return;
+            leave();
+            status.textContent=error.message || "Unable to roll this card.";
+        }
     }
 
     async function saveCard() {
@@ -12875,12 +13770,15 @@ function openRouletteCardEditor({ message = null, channelId = null, photo = null
         status.textContent = "Saving roulette card…";
         update();
         try {
-            const savedCard = await saveRouletteCard(serverId, cover, card, channelId, messageId);
+            const savedCard = await saveRouletteCard(serverId, cover, card, channelId, messageId,pendingReactions);
             if (!savedCard) { status.textContent = "The card could not be saved."; return; }
             channelId = savedCard.channel.id;
             messageId = savedCard.message.id;
             destination = savedCard.channel;
             cover = savedCard.message.attachments[0];
+            savedCoverId=cover.id;
+            pendingReactions.length=0;
+            playing=original();
             card.title = savedCard.message.rouletteCard.title;
             title.value = card.title;
             status.textContent = `Saved to #${destination.name}.`;
@@ -12894,23 +13792,32 @@ function openRouletteCardEditor({ message = null, channelId = null, photo = null
 
     dialog.addEventListener("cancel", (event) => {
         if (busy === "Saving") event.preventDefault();
+        else if (running) { event.preventDefault(); leave(); }
         else if (editing && results.length) {
             event.preventDefault();
             back.click();
         }
     });
-    dialog.addEventListener("close", () => { releaseCover(); dialog.remove(); });
+    dialog.addEventListener("close", () => { generation++; running=false; releaseCover(); dialog.remove(); refreshActivityPage(); });
     document.body.appendChild(dialog);
     dialog.showModal();
     if (editing) {
         renderChoices();
         card.categories.forEach(renderCategory);
     }
+    if(newerUI() && editing) uiEditorTools(builder,"roulette",()=>structuredClone(card),value=>{
+        Object.assign(card,value);
+        title.value=card.title;
+        categories.replaceChildren();
+        card.categories.forEach(renderCategory);
+        renderChoices();
+        changeCard();
+    });
     releaseCover = setRouletteCardImage(board.image, cover);
     update();
 }
 
-function openRouletteCardRound(cover, results) {
+function openRouletteCardRound(cover, results, {auto=false,outcome="",risk="",onClose}={}) {
     if (!state.isUnlocked || document.querySelector(".rouletteCardRound[open]")) return;
     const byType = (type) => results.find(({ category }) => category.type === type);
     const imageResult = byType("channel"), bpm = byType("bpm")?.value, duration = byType("duration")?.value;
@@ -12921,14 +13828,16 @@ function openRouletteCardRound(cover, results) {
     const status = document.createElement("p");
     dialog.className = "rouletteCardRound";
     dialog.setAttribute("aria-label", "Roulette round");
-    heading.textContent = "Roulette round";
+    heading.textContent = outcome || "Roulette round";
     stage.className = "rouletteRoundStage";
     visual.className = "rouletteRoundVisual";
     controls.className = "rouletteRoundControls";
     tasks.className = "rouletteRoundTasks";
     status.setAttribute("role", "status");
-    const finish = photoEditorButton("End round", () => dialog.close());
-    header.append(heading, countdown, finish);
+    const finish = photoEditorButton(auto ? "Leave" : "End round", () => dialog.close());
+    header.append(heading, countdown);
+    if(risk) header.append(uiNode("strong",risk,"rouletteRisk"));
+    header.append(finish);
     picture.alt = imageResult?.image?.name || cover?.name || "Roulette photo";
     const fitPicture = () => {
         if (picture.naturalHeight) visual.style.setProperty("--roulette-round-aspect", picture.naturalWidth / picture.naturalHeight);
@@ -12965,6 +13874,7 @@ function openRouletteCardRound(cover, results) {
         for (const release of releases) release();
         if (restoreBeat && state.isUnlocked) startMetronome();
         dialog.remove();
+        onClose?.(dialog.returnValue==="elapsed");
     }, { once: true });
     dialog.showModal();
     fitPicture();
@@ -12980,7 +13890,7 @@ function openRouletteCardRound(cover, results) {
             const remaining = ends === null ? null : Math.max(0, Math.ceil((ends - performance.now()) / 1000));
             const labels = [imageResult?.detail, bpm ? `${bpm} BPM` : "", remaining !== null ? formatTimer(remaining) : ""];
             countdown.textContent = labels.filter(Boolean).join(" · ");
-            if (remaining === 0 && dialog.open) dialog.close();
+            if (remaining === 0 && dialog.open) dialog.close("elapsed");
         };
         updateClock();
         if (ends !== null) timers.push(window.setInterval(updateClock, 150));
@@ -13659,7 +14569,8 @@ function renderImageDraftSetup() {
     start.textContent = "Draw images and begin draft";
     start.addEventListener("click", () => {
         refreshPreview(true);
-        beginImageDraft().catch((error) => {
+        uiRememberGame("imageDraft",draft);
+    beginImageDraft().catch((error) => {
         console.error("Could not start image draft:", error);
         alert("Could not load the selected local images for this draft.");
         });
@@ -13667,6 +14578,7 @@ function renderImageDraftSetup() {
     page.append(intro, setup, start);
     els.messages.appendChild(page);
     refreshPreview(false);
+    if (newerUI()) start.dataset.quickStart="";
 }
 
 async function beginImageDraft() {
@@ -14620,6 +15532,7 @@ function renderChannelQuiz() {
         quiz.useAllChannels = allInput.checked;
         quiz.channelIds = [...sourceInput.selectedOptions].map((option) => option.value);
         quiz.answerMode = modeInput.value;
+        if(newerUI()){quiz.uiType=state.activeView.type;quiz.uiServer=state.activeServerId;uiRememberGame(quiz.uiType,quiz);}
         if (quiz.current) {
             quiz.screen = "play";
             renderMessages();
@@ -14636,6 +15549,7 @@ function renderChannelQuiz() {
         drawChannelQuizQuestion();
     });
     setup.append(all, sources, mode, presets, settings, start);
+        if (newerUI()) start.dataset.quickStart="";
     page.append(intro, setup);
     els.messages.appendChild(page);
 }
@@ -15145,6 +16059,266 @@ function renderGameActivityStats() {
     const grid = document.createElement("div"); grid.className = "statsMetricGrid"; metrics.forEach(([label, value]) => { const card = document.createElement("div"); card.className = "statsMetric"; const number = document.createElement("strong"); number.textContent = String(value); const caption = document.createElement("span"); caption.textContent = label; card.append(number, caption); grid.appendChild(card); }); section.appendChild(grid); return section;
 }
 
+// Personal history is workspace-local. Keep compact counters, never another copy of the media.
+const personalViews = {
+    discovery:["Random discovery","Revisit overlooked photos"],
+    challenges:["Daily challenges","Earn auction cash for John"],
+    personal:["Personal statistics","Your activity in this workspace"]
+};
+function personalLog(serverId=getActiveServer()?.id) {
+    return state.structure.settings.personalActivity?.[serverId] || {photos:{},days:{}};
+}
+function personalPatch(serverId,log) {
+    return {personalActivity:{...state.structure.settings.personalActivity,[serverId]:log}};
+}
+function personalDay() { return formatLocalDayKey(new Date()); }
+function recordActivity(type,ref=null,serverId=getChannelServer(ref?.channelId)?.id || getActiveServer()?.id) {
+    if(!serverId || !state.isUnlocked || !state.ready) return;
+    const date=personalDay(), at=Date.now();
+    return saveAuctionChanges(()=>{
+        const log=personalLog(serverId), day={...log.days[date]};
+        day[type]=(day[type]||0)+1;
+        let photos=log.photos;
+        if(ref?.messageId && ref?.attachmentId) {
+            const key=auctionPhotoKey(ref), old=photos[key]||{};
+            photos={...photos,[key]:{last:at,views:(old.views||0)+(type==="views"?1:0),discoveries:(old.discoveries||0)+(type==="discoveries"?1:0)}};
+        }
+        return personalPatch(serverId,{photos,days:{...log.days,[date]:day}});
+    }).catch(e=>console.warn("Could not save personal activity",e));
+}
+
+function viewerPhotoReference(attachment) {
+    if(!attachment.id) return null;
+    for(const {id:channelId} of allChannels()) {
+        const message=state.messagesByChannel.get(channelId)?.find(m=>m.attachments?.some(a=>a.id===attachment.id));
+        if(message) return {channelId,messageId:message.id,attachmentId:attachment.id};
+    }
+    return null;
+}
+
+function personalPhotos() {
+    const channels=new Map(allChannels().filter(c=>!c.hidden && !getChannelCategory(c.id)?.hidden && !isGalleryChannel(c) && !isRouletteCardChannel(c)).map(c=>[c.id,c]));
+    return getExhibitPhotoCandidates().filter(({ref,attachment:a})=>channels.has(ref.channelId) && !a.hidden &&
+        (a.blob || a.dataUrl) && !isSavedBracketPhoto(a,channels.get(ref.channelId)));
+}
+
+function personalTabs() {
+    const nav=uiNode("nav",null,"personalTabs");
+    nav.setAttribute("aria-label","Activity pages");
+    for(const [key,[label]] of Object.entries(personalViews)) {
+        const button=photoEditorButton(label,()=>openView(key,key));
+        if(state.activeView.type===key) button.setAttribute("aria-current","page");
+        nav.append(button);
+    }
+    return nav;
+}
+
+function renderDiscovery(page) {
+    const view=state.activeView, log=personalLog();
+    if(!view.deck) {
+        const seen=new Map(Object.entries(log.photos).map(([key,value])=>[key,value.last]));
+        for(const choice of state.structure.settings.thisOrThatHistory || []) {
+            if(choice.serverId!==getActiveServer()?.id) continue;
+            for(const ref of [choice.winner,choice.loser]) {
+                const key=auctionPhotoKey(ref);
+                seen.set(key,Math.max(seen.get(key)||0,Date.parse(choice.at)||0));
+            }
+        }
+        const pool=personalPhotos().map(item=>({item,last:seen.get(auctionPhotoKey(item.ref))||0,tie:Math.random()}));
+        // Draw from the least recently visited group first, without repeats.
+        pool.sort((a,b)=>a.last-b.last || a.tie-b.tie);
+        const size=Math.max(3,Math.ceil(pool.length/5));
+        for(let start=0;start<pool.length;start+=size) {
+            for(let i=Math.min(start+size,pool.length)-1;i>start;i--) {
+                const j=start+Math.floor(Math.random()*(i-start+1));
+                [pool[i],pool[j]]=[pool[j],pool[i]];
+            }
+        }
+        view.deck=pool;
+        view.index=0;
+    }
+    const current=view.deck[view.index];
+    if(!current) {
+        page.append(emptyPanel("Add a photo to a visible channel to start discovering."));
+        return;
+    }
+    const {item:{ref,attachment,message},last}=current;
+    const block=uiNode("section",null,"statsSection discoveryStage");
+    const channelName=getChannelById(ref.channelId)?.name || "local";
+    const title=uiNode("h3","#"+channelName);
+    const info=last ? "Last seen "+new Date(last).toLocaleDateString() : "No earlier views or comparisons recorded";
+    const photo=uiNode("img");
+    photo.alt=attachment.note || attachment.name || "Discovery";
+    const enlarge=photoEditorButton("",()=>openImageViewer(attachment,photo.alt,[{attachment,ref,channelName,date:message.createdAt,alt:photo.alt}]));
+    enlarge.setAttribute("aria-label","Open discovered photo");
+    enlarge.append(photo);
+    const text=uiNode("p",info+" · "+(view.index+1)+" of "+view.deck.length);
+    photo.onload=()=>{
+        if(!photo.isConnected || current.counted) return;
+        current.counted=true;
+        void recordActivity("discoveries",ref);
+    };
+    photo.onerror=()=>text.textContent="Unable to load this photo. Try the next one.";
+    setRenderedImageSource(photo,attachment,{ref,reveal:current});
+    const controls=uiNode("div",null,"photoEditorActions");
+    const previous=photoEditorButton("Previous",()=>{view.index--;renderMessages();});
+    previous.disabled=view.index===0;
+    const end=view.index===view.deck.length-1;
+    const next=photoEditorButton(end?"Shuffle again":"Next photo",()=>{
+        if(end) delete view.deck;
+        else view.index++;
+        renderMessages();
+    });
+    next.className="adventurePrimary";
+    controls.append(previous,next,photoEditorButton("Go to source",()=>openPhotoSource(ref,{preview:false})),
+        photoEditorButton("Photo actions",()=>openPhotoActionSheet({message,attachment,channelId:ref.channelId,alt:photo.alt})));
+    block.append(title,text,enlarge,controls);
+    renderPhotoReactions(block,ref,message,true);
+    page.append(block);
+}
+
+function dailyGoals(serverId,date) {
+    const day=personalLog(serverId).days[date]||{};
+    const comparisons=(state.structure.settings.thisOrThatHistory || []).filter(c=>c.serverId===serverId && c.at && formatLocalDayKey(new Date(c.at))===date).length;
+    const all=[
+        ["discoveries","Discover photos",3,25,()=>openView("discovery","discovery")],
+        ["views","Open photos in the viewer",5,25,()=>openView("discovery","discovery")],
+        ["rolls","Roll a Roulette card",3,35,()=>openRouletteCardEditor()],
+        ["edits","Save a Hypno or captioned copy",1,40,()=>openPhotoCopyEditor("hypno")],
+        ["choices","Pick This or That winners",5,35,()=>openView("thisOrThat","thisOrThat")]
+    ];
+    // A stable daily shuffle keeps the same goals after navigation and reloads.
+    let seed=0;
+    for(const char of date+serverId) seed=(Math.imul(seed,31)+char.charCodeAt(0))>>>0;
+    for(let i=all.length-1;i>1;i--) {
+        seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+        const j=1+seed%i;
+        [all[i],all[j]]=[all[j],all[i]];
+    }
+    return all.slice(0,3).map(([key,title,target,reward,go])=>({key,title,target,reward,go,
+        progress:key==="choices"?comparisons:day[key]||0, claimed:!!day.claimed?.[key]}));
+}
+
+async function claimDailyGoal(serverId,date,key) {
+    await saveAuctionChanges(()=>{
+        if(date!==personalDay()) throw new Error("A new day has started. Reopen Daily challenges.");
+        const goal=dailyGoals(serverId,date).find(g=>g.key===key);
+        if(!goal || goal.claimed || goal.progress<goal.target) throw new Error("This reward is not available.");
+        const log=personalLog(serverId), day=log.days[date]||{}, settings=state.structure.settings;
+        const claimed={...day.claimed,[key]:goal.reward};
+        const patch=personalPatch(serverId,{...log,days:{...log.days,[date]:{...day,claimed}}});
+        const balances=getAuctionBalances(serverId), session=getSavedAuctionSession(serverId);
+        const john=(session?.remaining ?? balances.john ?? 0)+goal.reward;
+        if(!Number.isSafeInteger(john)) throw new Error("The balance is too large for this reward.");
+        patch.auctionBalances={...settings.auctionBalances,[serverId]:{...balances,john}};
+        if(session) patch.auctionSessions={...settings.auctionSessions,[serverId]:{...session,remaining:john}};
+        return patch;
+    });
+    syncFlamingAuctionBalances(serverId);
+    await checkAuctionSeasonAfterChange(serverId);
+}
+function renderDailyGoals(page) {
+    const id=getActiveServer().id, date=personalDay();
+    const intro=uiNode("section",null,"statsIntro");
+    intro.append(uiNode("h3",new Date().toLocaleDateString(undefined,{weekday:"long",month:"long",day:"numeric"})),
+        uiNode("p","Three goals each day. Claim each reward once before local midnight. John’s auction balance is $"+(getSavedAuctionSession(id)?.remaining ?? getAuctionBalances(id).john ?? 0).toLocaleString()+"."));
+    page.append(intro);
+    for(const goal of dailyGoals(id,date)) {
+        const section=uiNode("section",null,"statsSection dailyGoal");
+        const meter=uiNode("progress");
+        meter.max=goal.target;
+        meter.value=Math.min(goal.target,goal.progress);
+        meter.setAttribute("aria-label",goal.title);
+        const ready=goal.progress>=goal.target;
+        const action=photoEditorButton(goal.claimed?"Claimed":ready?"Claim $"+goal.reward:"Start",async()=>{
+            if(!ready) return goal.go();
+            action.disabled=true;
+            try {
+                await claimDailyGoal(id,date,goal.key);
+                if(state.activeView.type==="challenges") renderMessages();
+            } catch(e) {action.disabled=false;detail.textContent=e.message;}
+        });
+        action.disabled=goal.claimed;
+        if(ready&&!goal.claimed) action.className="adventurePrimary";
+        const detail=uiNode("p",meter.value+" / "+goal.target+" · $"+goal.reward+" reward");
+        section.append(uiNode("h3",goal.title),action,meter,detail);
+        page.append(section);
+    }
+}
+
+function renderPersonalStats(page) {
+    const log=personalLog(), photos=personalPhotos(), days=Object.values(log.days);
+    const total=key=>days.reduce((sum,d)=>sum+(d[key]||0),0);
+    const grid=uiNode("div",null,"statsMetricGrid");
+    const cash=days.reduce((sum,d)=>sum+Object.values(d.claimed||{}).reduce((a,b)=>a+b,0),0);
+    for(const [label,value] of [["Viewer opens",total("views")],["Discoveries",total("discoveries")],["Active days",days.length],
+        ["Roulette rolls",total("rolls")],["Edited copies",total("edits")],["Challenge earnings","$"+cash]]) {
+        const metric=uiNode("div",null,"statsMetric");
+        metric.append(uiNode("strong",value.toLocaleString()),uiNode("span",label));
+        grid.append(metric);
+    }
+    const intro=uiNode("section",null,"statsIntro");
+    intro.append(uiNode("h3","Your activity"),uiNode("p","View and play counts start with this update. Viewing a photo full screen counts as one open."),grid);
+    page.append(intro);
+    const week=uiNode("section",null,"statsSection");
+    week.append(uiNode("h3","Last seven days"),uiNode("p","Viewer opens, discoveries, rolls and edited copies"));
+    const trend=uiNode("div",null,"personalTrend");
+    const counts=Array.from({length:7},(_,i)=>{
+        const d=new Date(); d.setDate(d.getDate()-6+i);
+        const day=log.days[formatLocalDayKey(d)]||{};
+        return {day:d.toLocaleDateString(undefined,{weekday:"short"}),n:["views","rolls","discoveries","edits"].reduce((sum,key)=>sum+(day[key]||0),0)};
+    });
+    const max=Math.max(1,...counts.map(d=>d.n));
+    for(const {day,n} of counts) {
+        const column=uiNode("div"), bar=uiNode("i");
+        bar.style.height=(n/max*68+2)+"px";
+        column.append(uiNode("b",n),bar,uiNode("small",day));
+        trend.append(column);
+    }
+    week.append(trend);page.append(week);
+    const byChannel=new Map(), reactions=new Map();
+    const ranked=photos.map(item=>({...item,count:log.photos[auctionPhotoKey(item.ref)]?.views||0})).filter(p=>p.count).sort((a,b)=>b.count-a.count);
+    for(const {ref,count} of ranked) byChannel.set(ref.channelId,(byChannel.get(ref.channelId)||0)+count);
+    const favorite=uiNode("section",null,"statsSection");
+    favorite.append(uiNode("h3","Most viewed photos"));
+    if(!ranked.length) favorite.append(uiNode("p","Open a photo full screen to see it here."));
+    for(const {ref,attachment,message,count} of ranked.slice(0,5)) {
+        const channelName=getChannelById(ref.channelId).name;
+        const row=photoEditorButton("",()=>openImageViewer(attachment,attachment.name,[{ref,attachment,channelName,date:message.createdAt}]));
+        const image=uiNode("img"); image.alt="";setRenderedImageSource(image,attachment);
+        row.className="personalPhoto";
+        row.append(image,uiNode("span",attachment.note||attachment.name||"#"+channelName),uiNode("strong",count+"×"));
+        favorite.append(row);
+    }
+    page.append(favorite);
+    for(const {message} of getServerEntries()) {
+        for(const {emoji} of message.reactionEvents || []) reactions.set(emoji,(reactions.get(emoji)||0)+1);
+    }
+    for(const [title,map,isChannel] of [["Favorite channels by views",byChannel,true],["Most used reactions",reactions,false]]) {
+        const section=uiNode("section",null,"statsSection");
+        section.append(uiNode("h3",title));
+        if(!map.size) section.append(uiNode("p","No recorded activity yet."));
+        for(const [key,n] of [...map].sort((a,b)=>b[1]-a[1]).slice(0,5)) {
+            section.append(photoEditorButton((isChannel?"#"+getChannelById(key).name:key)+" · "+n,()=>openView(isChannel?"channel":"emoji",key)));
+        }
+        page.append(section);
+    }
+}
+function refreshActivityPage() {
+    const view=state.activeView;
+    if(["challenges","personal"].includes(view.type)) void auctionChangesQueue.catch(()=>{}).then(()=>{
+        if(state.isUnlocked && view===state.activeView) renderMessages();
+    });
+}
+function renderPersonalPage() {
+    const page=uiNode("section",null,"statsPage personalPage");
+    page.append(personalTabs());
+    if(state.activeView.type==="discovery") renderDiscovery(page);
+    if(state.activeView.type==="challenges") renderDailyGoals(page);
+    if(state.activeView.type==="personal") renderPersonalStats(page);
+    els.messages.append(page);
+}
+
 function renderStatsPage() {
     const stats = getWorkspaceStats();
     const page = document.createElement("section");
@@ -15264,7 +16438,7 @@ function renderStatsPage() {
         });
         tagSection.appendChild(tags);
     }
-    page.append(intro, metricGrid, renderGameActivityStats(), reactionSection, channelSection, tagSection, renderImageDraftStats(stats.draftInsights), renderExhibitStats(stats.exhibitInsights), renderReactionTimingStats(stats.reactionInsights));
+    page.append(intro, personalTabs(), metricGrid, renderGameActivityStats(), reactionSection, channelSection, tagSection, renderImageDraftStats(stats.draftInsights), renderExhibitStats(stats.exhibitInsights), renderReactionTimingStats(stats.reactionInsights));
     els.messages.appendChild(page);
 }
 
@@ -15969,7 +17143,7 @@ function renderLocalAudioSettings(openInitially = false) {
             const showMode = () => { const personality = mode.value === "personality"; excerptLabel.hidden = !personality; assignmentPanel.hidden = !personality; background.parentElement.hidden = personality; }; mode.addEventListener("change", showMode); showMode();
             const save = document.createElement("button"); save.type = "button"; save.className = "localAudioSave"; save.textContent = "Save playback choices"; save.addEventListener("click", async () => { save.disabled = true; try { const previous = state.structure.settings.localAudio || {}, modeChanged = (previous.mode || "background") !== mode.value || (mode.value === "background" && (previous.backgroundTrackId || "") !== background.value); await saveAuctionChanges(() => { const current = state.structure.settings.localAudio || {}, updated = { ...(current.assignments || {}) }; assignments.forEach((select, id) => { if (select.value) updated[id] = select.value; else delete updated[id]; }); return { localAudio: { ...current, mode: mode.value, backgroundTrackId: background.value, assignments: updated, excerptSeconds: Number(excerpt.value) } }; }); if (audioSession.enabled && modeChanged) suspendLocalAudio(mode.value === "personality" ? "Personality audio ready · waiting for dialogue" : "Background track ready · tap Play"); status.textContent = audioSession.enabled ? "Choices saved. The bottom player is still enabled." : "Choices saved. Enable audio below when you are ready."; await refresh(); } catch (error) { status.textContent = `Could not save audio choices: ${error.message}`; } finally { save.disabled = false; } });
             const start = document.createElement("button"); start.type = "button"; start.className = "localAudioEnable"; start.textContent = "Enable audio for this session…"; start.addEventListener("click", () => { const saved = state.structure.settings.localAudio || {}; if (audioSession.enabled) { status.textContent = "Audio is already enabled. The player is at the bottom."; return; } if (saved.mode !== "personality" && !saved.backgroundTrackId) { status.textContent = "Choose a background track and save your choices first."; return; } if (saved.mode === "personality" && !Object.values(saved.assignments || {}).some(Boolean)) { status.textContent = "Assign at least one personality track and save your choices first."; return; } if (!confirm("Allow the selected local audio to play in this session? You can stop it at any time.")) return; audioSession.enabled = true; showAudioSessionBar(saved.mode === "personality" ? "Personality audio enabled · waiting for dialogue" : "Starting background audio…"); if (saved.mode !== "personality") void playLocalAudioTrack(saved.backgroundTrackId, `background:${saved.backgroundTrackId}`, true); status.textContent = "Audio enabled. The player stays at the bottom until you disable it."; });
-            const library = document.createElement("details"), libraryTitle = document.createElement("summary"), libraryHelp = document.createElement("p"); library.className = "localAudioLibrary"; libraryTitle.textContent = "Import & manage tracks"; libraryHelp.textContent = "Search to rename tracks or remove a local import. Imported audio stays on this device and is not included in the existing app backup; keep your originals."; library.open = libraryOpen; library.addEventListener("toggle", () => { libraryOpen = library.open; }); const trackSearch = document.createElement("input"); trackSearch.type = "search"; trackSearch.placeholder = "Search tracks to manage"; trackSearch.setAttribute("aria-label", "Search tracks to manage"); const matches = document.createElement("small"); const filterTracks = () => { const query = trackSearch.value.trim().toLocaleLowerCase(); let visible = 0; list.querySelectorAll(".localAudioTrack").forEach((row) => { row.hidden = !row.dataset.trackName.includes(query); if (!row.hidden) visible++; }); matches.textContent = `${visible} of ${tracks.length} tracks`; }; trackSearch.addEventListener("input", filterTracks); filterTracks(); library.append(libraryTitle, libraryHelp, inputLabel, trackSearch, matches, list);
+            const library = document.createElement("details"), libraryTitle = document.createElement("summary"), libraryHelp = document.createElement("p"); library.className = "localAudioLibrary"; libraryTitle.textContent = "Import & manage tracks"; libraryHelp.textContent = "Search to rename tracks or remove a local import. Encrypted backups include imported audio. Legacy JSON does not."; library.open = libraryOpen; library.addEventListener("toggle", () => { libraryOpen = library.open; }); const trackSearch = document.createElement("input"); trackSearch.type = "search"; trackSearch.placeholder = "Search tracks to manage"; trackSearch.setAttribute("aria-label", "Search tracks to manage"); const matches = document.createElement("small"); const filterTracks = () => { const query = trackSearch.value.trim().toLocaleLowerCase(); let visible = 0; list.querySelectorAll(".localAudioTrack").forEach((row) => { row.hidden = !row.dataset.trackName.includes(query); if (!row.hidden) visible++; }); matches.textContent = `${visible} of ${tracks.length} tracks`; }; trackSearch.addEventListener("input", filterTracks); filterTracks(); library.append(libraryTitle, libraryHelp, inputLabel, trackSearch, matches, list);
             content.append(save, start, library);
             // Do not download or decrypt a whole recording just by opening settings.
             if (audioSession.preloaded?.id !== config.backgroundTrackId || config.mode === "personality") audioSession.preloaded = null;
@@ -16030,7 +17204,7 @@ function renderSettingsPage(auctionOnly = false) {
         try {
             await saveAuctionChanges({ auctionHeartZonePopup: enabled });
             if (enabled) scheduleVisibleHeartZone();
-            else state.flamingHeartZone?.close();
+            else if (!state.flamingHeartZone?.roulette) state.flamingHeartZone?.close();
         } catch (error) {
             console.error("Could not save the Heart Zone setting:", error);
             heartZoneToggle.checked = isHeartZonePopupEnabled();
@@ -16097,6 +17271,13 @@ function renderSettingsPage(auctionOnly = false) {
     importButton.addEventListener("click", () => importInput.click());
     importInput.addEventListener("change", () => importLocalBackup(importInput.files?.[0]));
     backup.append(exportButton, importButton, importInput);
+    const vaultFile = photoEditorInput("file","",{accept:".kdw",hidden:true});
+    vaultFile.onchange = () => { if(vaultFile.files[0]) vaultDialog(vaultFile.files[0]); vaultFile.value=""; };
+    exportButton.textContent = "Export unencrypted JSON";
+    importButton.textContent = "Import legacy JSON";
+    backup.replaceChildren(uiNode("h4","Private backup"),uiNode("p","Protect your entire saved workspace and imported audio with a separate password."),
+        photoEditorButton("Download encrypted backup",()=>vaultDialog()),photoEditorButton("Restore encrypted backup",()=>vaultFile.click()),vaultFile,
+        uiGroup("Legacy JSON · unencrypted, excludes audio",exportButton,importButton,importInput));
     page.appendChild(backup);
 
     server.categories.forEach((category) => {
@@ -16137,6 +17318,7 @@ function renderSettingsPage(auctionOnly = false) {
         page.appendChild(section);
     });
 
+    uiOptions(page,backup);
     els.messages.appendChild(page);
 }
 
@@ -19947,7 +21129,13 @@ function renderAttachments(attachments, message, channelId) {
             figure.append(image, caption);
             renderPhotoReactions(figure, ref, message);
             if (state.activeView.type === "emoji") figure.appendChild(createAuctionSourceButton(ref, "imageNoteButton"));
-            figure.append(noteButton, collectionButton, moreButton);
+            if (newerUI() && canSelectPhotos()) {
+                const check=photoEditorInput("checkbox",figure.classList.contains("isSelected"),{className:"photoSelector",ariaLabel:"Select photo"});
+                check.onclick=e=>e.stopPropagation();
+                check.onchange=()=>togglePhotoSelection(ref,check.checked);
+                figure.append(check);
+            }
+    figure.append(noteButton, collectionButton, moreButton);
             if (flamingHeartForPhoto(ref)) {
                 const react = document.createElement("button"); react.type = "button"; react.className = "imageNoteButton"; react.textContent = "React to photo";
                 react.addEventListener("pointerdown", (event) => event.stopPropagation());
@@ -20497,6 +21685,7 @@ async function setCategoryHidden(categoryId, hidden) {
     }
     await saveStructure(state.structure);
     render();
+    if (newerUI() && hidden) uiNotice("Hidden",async ()=>{category.hidden=false; await saveStructure(state.structure); render(); });
 }
 
 async function deleteCategory(categoryId) {
@@ -20507,6 +21696,7 @@ async function deleteCategory(categoryId) {
     const count = category.channels.length;
     const confirmed = confirm(`Delete folder ${category.name}? This permanently deletes its ${count} channel${count === 1 ? "" : "s"} and all notes and photos inside.`);
     if (!confirmed) return;
+    const index=server.categories.indexOf(category), records=newerUI() ? await Promise.all(category.channels.map(async c=>[c.id,await getChannelMessages(c.id)])) : null;
 
     await Promise.all(category.channels.map((channel) => deleteChannelMessages(channel.id)));
     category.channels.forEach((channel) => state.messagesByChannel.delete(channel.id));
@@ -20528,6 +21718,7 @@ async function deleteCategory(categoryId) {
     await saveStructure(state.structure);
     render();
     refreshStorageEstimate();
+    if(records) uiNotice("Deleted",()=>uiRestoreDeleted(server,category,null,records,index));
 }
 
 async function createChannel() {
@@ -20600,6 +21791,7 @@ async function setChannelHidden(categoryId, channelId, hidden) {
     }
     await saveStructure(state.structure);
     render();
+    if (newerUI() && hidden) uiNotice("Hidden",async ()=>{channel.hidden=false; await saveStructure(state.structure); render(); });
 }
 
 async function selectVisibleChannel(server = getActiveServer()) {
@@ -20628,6 +21820,7 @@ async function deleteChannel(channelId) {
 
     const confirmed = confirm(`Delete #${channel.name}? Notes in this channel will no longer appear.`);
     if (!confirmed) return;
+    const category=getChannelCategory(channelId), index=category.channels.indexOf(channel), records=newerUI() ? [[channelId,await getChannelMessages(channelId)]] : null;
 
     server.categories.forEach((category) => {
         category.channels = category.channels.filter((item) => item.id !== channelId);
@@ -20648,6 +21841,7 @@ async function deleteChannel(channelId) {
     await saveStructure(state.structure);
     render();
     refreshStorageEstimate();
+    if(records) uiNotice("Deleted",()=>uiRestoreDeleted(server,category,channel,records,index));
 }
 
 async function togglePin(messageId, channelId = state.activeChannelId) {
@@ -20680,8 +21874,8 @@ function refreshRenderedPhotoReactions(messageId, channelId, message) {
         els.messages.querySelectorAll(".message[data-message-id]").forEach((article) => { if (article.dataset.messageId === messageId && article.dataset.sourceChannelId === channelId) article.remove(); });
     }
 }
-async function addReaction(messageId, channelId = state.activeChannelId, attachmentId = null) {
-    const rawEmoji = prompt("Emoji reaction?");
+async function addReaction(messageId, channelId = state.activeChannelId, attachmentId = null, quick = null) {
+    const rawEmoji = quick || prompt("Emoji reaction?");
     const emoji = normalizeEmoji(rawEmoji);
     if (!emoji) return;
 
@@ -20738,6 +21932,7 @@ async function deleteMessage(messageId, channelId = state.activeChannelId) {
     const confirmed = confirm("Delete this note?");
     if (!confirmed) return;
 
+    const removed = newerUI() ? await getChannelMessage(channelId,messageId) : null;
     const messages = (state.messagesByChannel.get(channelId) || []).filter((message) => message.id !== messageId);
 
     state.messagesByChannel.set(channelId, messages);
@@ -20746,6 +21941,11 @@ async function deleteMessage(messageId, channelId = state.activeChannelId) {
 
     await deleteChannelMessage(channelId, messageId);
     state.relocatedMessages.delete(messageId);
+    if (removed) uiNotice("Note deleted",async ()=>{
+        await saveChannelMessage(channelId,removed);
+        await loadActiveChannelMessages(channelId);
+        render();
+    });
     refreshStorageEstimate();
 }
 
@@ -20803,6 +22003,7 @@ async function moveInboxMessage(messageId, inboxChannelId) {
     state.channelMessageCounts.set(inboxChannelId, Math.max(0, (state.channelMessageCounts.get(inboxChannelId) ?? inboxMessages.length) - 1));
     state.channelMessageCounts.set(destination.id, (state.channelMessageCounts.get(destination.id) ?? nextDestination.length - 1) + 1);
     render();
+    if (newerUI()) uiMoveUndo([{from:inboxChannelId,to:destination.id,message}]);
 }
 
 async function sortCensoredMessage(messageId, sourceChannelId) {
@@ -20836,6 +22037,7 @@ async function sortCensoredMessage(messageId, sourceChannelId) {
     state.channelMessageCounts.set(sourceChannelId, Math.max(0, (state.channelMessageCounts.get(sourceChannelId) ?? sourceMessages.length) - 1));
     state.channelMessageCounts.set(destination.id, (state.channelMessageCounts.get(destination.id) ?? destinationMessages.length) + 1);
     render();
+    if (newerUI()) uiMoveUndo([{from:sourceChannelId,to:destination.id,message}]);
 }
 
 async function selectRandomChannel() {
@@ -22001,15 +23203,52 @@ function openImageViewer(attachment, altText = "Local photo", items = null, init
     const close = document.createElement("button");
     close.type = "button";
     close.textContent = "Close";
+    const voice=hypnoVoice();
+    let soundFrame=0;
+    const soundButton=photoEditorButton("Play synced sound",()=>{
+        if(soundFrame) {stopSound();return;}
+        const config=gallery[index].attachment.hypnoAudio;
+        if(!config || !voice.start()) return;
+        soundButton.textContent="Mute sound";
+        // Give this GIF its own timeline, independent of the one in the channel.
+        const source=gallery[index].attachment;
+        if(source.blob) {
+            if(objectUrl) URL.revokeObjectURL(objectUrl);
+            objectUrl=URL.createObjectURL(source.blob);
+            image.src=objectUrl;
+        }
+        let start=null;
+        function tick(now) {
+            if(!viewer.isConnected || !state.isUnlocked) {stopSound();return;}
+            if(image.complete && image.naturalWidth) {
+                start??=now;
+                voice.tick(now-start,config);
+            }
+            soundFrame=requestAnimationFrame(tick);
+        }
+        soundFrame=requestAnimationFrame(tick);
+    });
+    function stopSound() {
+        voice.stop();
+        cancelAnimationFrame(soundFrame);
+        soundFrame=0;
+        soundButton.textContent="Play synced sound";
+    }
     const dismiss = () => {
+        stopSound();
         if (objectUrl) URL.revokeObjectURL(objectUrl);
         viewer.remove();
+        refreshActivityPage();
         scheduleVisibleHeartZone();
     };
     const draw = () => { image.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`; };
     const show = () => {
         if (objectUrl) URL.revokeObjectURL(objectUrl);
         const item = gallery[index];
+        stopSound();
+        soundButton.hidden=!item.attachment.hypnoAudio;
+        const viewRef=item.ref || viewerPhotoReference(item.attachment);
+        if(viewRef) void recordActivity("views",viewRef);
         objectUrl = item.attachment.blob ? URL.createObjectURL(item.attachment.blob) : "";
         image.src = objectUrl || item.attachment.dataUrl || "";
         watchWorkspaceHeartPhoto(image, item.attachment, { ref: item.ref });
@@ -22043,10 +23282,14 @@ function openImageViewer(attachment, altText = "Local photo", items = null, init
         dismiss();
         openEditor(attachment, ref);
     });
-    controls.append(close, previous, next, zoomOut, zoomIn, history,
+    controls.append(close, previous, next, zoomOut, zoomIn, history,soundButton,
         edit("Hypno", (photo, ref) => openPhotoCopyEditor("hypno", photo, ref)),
         edit("Caption", (photo, ref) => openPhotoCopyEditor("captioned", photo, ref)),
-        edit("Roulette", (photo, ref) => openRouletteCardEditor({ photo, channelId: ref?.channelId })), count);
+        edit("Roulette", (photo, ref) => openRouletteCardEditor({ photo, channelId: ref?.channelId, sourceRef:ref })), count);
+    if (newerUI()) {
+        controls.append(edit("Blur",(photo,ref)=>openCensorEditor({attachment:photo,channelId:ref?.channelId || state.activeChannelId,sourceRef:ref})));
+        if (gallery.every(item=>item.ref)) controls.append(photoEditorButton("Info",()=>uiPhotoInfo(gallery[index].ref)));
+    }
     let startX = 0; let startY = 0; let startPanX = 0; let startPanY = 0;
     let pinchDistance = 0; let pinchZoom = 1; let usedPinch = false;
     const pointers = new Map();
@@ -22092,7 +23335,7 @@ function openImageViewer(attachment, altText = "Local photo", items = null, init
     };
     image.addEventListener("pointerup", finishPointer);
     image.addEventListener("pointercancel", finishPointer);
-    image.addEventListener("dblclick", () => { zoom = zoom === 1 ? 2 : 1; panX = 0; panY = 0; draw(); });
+    image.addEventListener("dblclick", () => { if (newerUI() && gallery[index].ref) return uiQuickReaction(gallery[index].ref); zoom = zoom === 1 ? 2 : 1; panX = 0; panY = 0; draw(); });
     viewer.append(controls, image, info);
     document.body.appendChild(viewer);
     show();
@@ -22289,3 +23532,628 @@ function registerServiceWorker() {
         }
     }
 }
+
+
+// Optional workspace interface. The backup tool is available in either layout.
+function newerUI() { return state.structure?.settings?.newNewUI === true; }
+function uiNode(tag, text, className) {
+    const node = document.createElement(tag);
+    if (text != null) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+}
+function uiGroup(title, ...nodes) {
+    const group = uiNode("details", null, "uiGroup");
+    group.append(uiNode("summary", title), ...nodes);
+    return group;
+}
+function uiDialog(title) {
+    const dialog = uiNode("dialog", null, "uiDialog");
+    dialog.setAttribute("aria-label", title);
+    const head = uiNode("header");
+    head.append(uiNode("h2", title), photoEditorButton("Close", () => dialog.close()));
+    dialog.append(head);
+    document.body.append(dialog);
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    dialog.showModal();
+    return dialog;
+}
+function uiNotice(text, undo) {
+    const bar = uiNode("div", text, "uiNotice");
+    bar.setAttribute("role", "status");
+    document.querySelector(".uiNotice")?.remove();
+    if (undo) bar.append(photoEditorButton("Undo", async () => {
+        bar.remove();
+        try { await undo(); } catch (error) { uiNotice(error.message || "Unable to undo."); }
+    }));
+    document.body.append(bar);
+    setTimeout(() => bar.remove(), undo ? 12000 : 3000);
+}
+
+// Each encrypted block authenticates its position and the full file size.
+// A binary payload keeps media out of the JSON string and avoids base64 copies.
+const vaultBlock = 4 * 1024 * 1024;
+async function vaultKey(password, salt) {
+    const material = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveKey"]);
+    return crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", iterations: 600000, salt }, material,
+        { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+async function vaultTransform(file, password, reading, progress = () => {}) {
+    const header = reading ? new Uint8Array(await file.slice(0, 36).arrayBuffer()) : crypto.getRandomValues(new Uint8Array(36));
+    if (header.length !== 36) throw new Error("Incomplete backup.");
+    const data = new DataView(header.buffer);
+    if (!reading) {
+        header.set(new TextEncoder().encode("KDW1"));
+        data.setBigUint64(28, BigInt(file.size));
+    }
+    if (new TextDecoder().decode(header.slice(0, 4)) !== "KDW1") throw new Error("Choose an encrypted .kdw backup.");
+    const size = Number(data.getBigUint64(28)), blocks = Math.ceil(size / vaultBlock);
+    if (!Number.isSafeInteger(size) || !size || (reading && file.size !== 36 + size + blocks * 16)) throw new Error("Incomplete backup.");
+    const key = await vaultKey(password, header.slice(4, 20));
+    const parts = reading ? [] : [header];
+    const iv = new Uint8Array(12);
+    iv.set(header.slice(20, 28));
+    let offset = reading ? 36 : 0;
+    for (let i = 0; i < blocks; i++) {
+        new DataView(iv.buffer).setUint32(8, i);
+        const length = Math.min(vaultBlock, size - i * vaultBlock) + (reading ? 16 : 0);
+        const bytes = await file.slice(offset, offset + length).arrayBuffer();
+        const params = { name: "AES-GCM", iv, additionalData: header };
+        const result = reading ? await crypto.subtle.decrypt(params, key, bytes) : await crypto.subtle.encrypt(params, key, bytes);
+        parts.push(new Blob([result]));
+        offset += length;
+        progress(Math.round(100 * (i + 1) / blocks));
+    }
+    return new Blob(parts, { type: "application/octet-stream" });
+}
+async function vaultSnapshot() {
+    await auctionChangesQueue;
+    await Promise.all([structureWriteQueue, ...channelWriteQueues.values()]);
+    const tx = db.transaction(["structure","messageItems"]);
+    const [structure, records, tracks] = await Promise.all([
+        requestToPromise(tx.objectStore("structure").get(activeStructureId)),
+        requestToPromise(tx.objectStore("messageItems").getAll()),
+        localAudioRequest("readonly", (store, done) => { const req = store.getAll(); req.onsuccess = () => done(req.result); })
+    ]);
+    const blobs = [], marker = crypto.randomUUID();
+    let offset = 0;
+    const json = new Blob([JSON.stringify({ structure: structure?.data || state.structure, records, tracks }, (_, value) => {
+        if (!(value instanceof Blob)) return value;
+        const part = { marker, offset, size: value.size, type: value.type };
+        blobs.push(value);
+        offset += value.size;
+        return part;
+    })]);
+    const length = new DataView(new ArrayBuffer(8));
+    length.setBigUint64(0, BigInt(json.size));
+    return new Blob([length, marker, json, ...blobs]);
+}
+async function vaultRead(payload) {
+    const end = 44 + Number(new DataView(await payload.slice(0, 8).arrayBuffer()).getBigUint64(0));
+    if (end > payload.size) throw new Error("Incomplete backup data.");
+    const marker = await payload.slice(8,44).text();
+    const raw = await payload.slice(44,end).text();
+    const backup = JSON.parse(raw, (_, value) => {
+        if (value?.marker !== marker || !Object.hasOwn(value, "offset")) return value;
+        const start = end + value.offset;
+        if (start < end || start + value.size > payload.size) throw new Error("Incomplete attachment.");
+        return payload.slice(start, start + value.size, value.type);
+    });
+    if (!Array.isArray(backup.structure?.servers) || !Array.isArray(backup.records) || !Array.isArray(backup.tracks)
+        || backup.records.some(r => !r.id || !r.channel || r.message?.id !== r.id)
+        || new Set(backup.records.map(r => r.id)).size !== backup.records.length
+        || backup.tracks.some(track => !track.id || !(track.blob instanceof Blob))) throw new Error("Invalid workspace data.");
+    return backup;
+}
+async function vaultRestore({ structure, records, tracks }) {
+    // Imported tracks live in a separate database. Merge only missing IDs so a failed restore never removes audio.
+    await auctionChangesQueue;
+    await Promise.all([structureWriteQueue, ...channelWriteQueues.values()]);
+    const existing = new Set((await listLocalAudioTracks()).map(t => t.id));
+    await localAudioRequest("readwrite", store => {
+        for (const track of tracks) if (!existing.has(track.id)) store.add(track);
+    });
+    const tx = db.transaction(["structure","messageItems"], "readwrite");
+    const complete = transactionDone(tx);
+    try {
+        const items = tx.objectStore("messageItems");
+        items.clear();
+        tx.objectStore("structure").put({ id: activeStructureId, data: structure });
+        for (const record of records) items.add(record);
+    } catch (error) {
+        tx.abort();
+        await complete.catch(() => {});
+        throw error;
+    }
+    await complete;
+}
+function vaultDialog(file) {
+    if (!crypto.subtle) return alert("Open this workspace over HTTPS or localhost for encrypted backups.");
+    const dialog = uiDialog(file ? "Restore encrypted backup" : "Download encrypted backup");
+    dialog.append(uiNode("p", file ? "Unlock to review the backup before replacing local data." :
+        "Includes all workspaces, saved games, media and imported audio. Bundled recordings and their unlock key stay separate. Keep your password safe. It cannot be recovered."));
+    const field = label => photoEditorField(dialog, label, photoEditorInput("password", "", { autocomplete: file ? "current-password" : "new-password" }));
+    const password = field("Backup password"), again = file ? null : field("Repeat password");
+    const status = uiNode("p");
+    status.setAttribute("role", "status");
+    const submit = photoEditorButton(file ? "Unlock backup" : "Encrypt and download", async () => {
+        if (!file && password.value.length < 12) { status.textContent = "Use at least 12 characters."; return; }
+        if (again && password.value !== again.value) { status.textContent = "Passwords do not match."; return; }
+        if (!password.value) return;
+        submit.disabled = true;
+        status.textContent = "Preparing…";
+        try {
+            const output = await vaultTransform(file || await vaultSnapshot(), password.value, Boolean(file),
+                percent => status.textContent = (file ? "Checking " : "Encrypting ") + percent + "%");
+            if (!dialog.open || !state.isUnlocked) return;
+            if (file) {
+                const backup = await vaultRead(output);
+                if (!dialog.open || !state.isUnlocked || !confirm("Replace all local workspaces with " + backup.structure.servers.length + " workspaces and " + backup.records.length + " notes? Imported audio will be merged. This cannot be undone.")) return;
+                dialog.querySelector("header button").disabled = true;
+                dialog.oncancel = e => e.preventDefault();
+                await vaultRestore(backup);
+                location.reload();
+            } else {
+                const link = uiNode("a");
+                link.href = URL.createObjectURL(output);
+                link.download = "workspace-" + new Date().toISOString().slice(0,10) + ".kdw";
+                link.click();
+                setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+                dialog.close();
+            }
+        } catch (e) {
+            status.textContent = e.name === "OperationError" ? "Wrong password or damaged backup." : e.message || "Backup failed.";
+            dialog.querySelector("header button").disabled = false;
+            dialog.oncancel = null;
+        } finally { submit.disabled = false; }
+    });
+    dialog.append(status, submit);
+    password.focus();
+}
+
+const uiPositions = new Map(), uiRecent = new Map();
+function uiPrefs() { return state.structure.settings.uiSpaces?.[state.activeServerId] || {}; }
+async function uiSave(patch) {
+    const id = state.activeServerId;
+    await saveAuctionChanges(() => {
+        const spaces = state.structure.settings.uiSpaces || {};
+        return { uiSpaces: { ...spaces, [id]: { ...spaces[id], ...patch } } };
+    });
+}
+function uiOptions(page, backup) {
+    const box = uiNode("section", null, "settingsCategory");
+    const toggle = photoEditorInput("checkbox", newerUI());
+    toggle.id = "new-new-ui";
+    const label = uiNode("label");
+    label.append(toggle, " new-new-ui");
+    toggle.onchange = async () => {
+        toggle.disabled = true;
+        try {
+            await saveAuctionChanges({ newNewUI: toggle.checked });
+            render();
+            els.messages.scrollTop = 0;
+        } catch { toggle.checked = newerUI(); toggle.disabled = false; alert("Could not save interface preference."); }
+    };
+    box.append(uiNode("h4", "Interface"), label, uiNode("p", "Optional shortcuts, photo tools and streamlined game screens. Switch back anytime."));
+    page.prepend(box);
+    if (!newerUI()) return;
+    const reaction = photoEditorField(box, "Double-tap reaction", photoEditorInput("text", uiPrefs().emoji || "❤️", { maxLength: 24 }));
+    reaction.onchange = () => {
+        const emoji = normalizeEmoji(reaction.value);
+        if (emoji && isFlamingHeartEmoji(emoji)) uiSave({ emoji });
+        else reaction.value = uiPrefs().emoji || "❤️";
+    };
+    const sections = [...page.children].filter(child => !child.matches(".settingsBuildVersion,.settingsIntro"));
+    const tabs = uiNode("div", null, "uiTabs");
+    const search = photoEditorInput("search", "", { placeholder: "Search settings", "ariaLabel": "Search settings" });
+    let active = "Interface";
+    const group = item => item === box ? "Interface" : item === backup ? "Backup" :
+        item.querySelector(".settingsCategoryHeader") ? "Channels" :
+        /auction|personality/i.test(item.textContent) ? "Auctions" :
+        /audio/i.test(item.textContent) ? "Audio" : "General";
+    const groups = sections.map(group);
+    function filter() {
+        const query = search.value.trim().toLowerCase();
+        sections.forEach((section, index) => {
+            section.classList.toggle("uiFiltered", query ? !section.textContent.toLowerCase().includes(query) : groups[index] !== active);
+        });
+        for (const b of tabs.querySelectorAll("button")) b.setAttribute("aria-pressed", String(!query && b.textContent === active));
+    }
+    for (const name of new Set(groups)) tabs.append(photoEditorButton(name, () => { active = name; search.value = ""; filter(); }));
+    search.oninput = filter;
+    tabs.append(search);
+    page.prepend(tabs);
+    filter();
+}
+function uiShortcuts() {
+    const links = [];
+    const add = (label, type, id) => links.push(photoEditorButton(label, () => openView(type, id)));
+    if (getSavedAuctionSession() || state.blindAuction.serverId===state.activeServerId && ["play","reveal","preview"].includes(state.blindAuction.screen)) {
+        links.push(photoEditorButton("Resume auction", async () => {
+            const id = state.activeServerId;
+            await openView("blindAuction","blind-auction");
+            if (state.blindAuction.screen === "setup" && isValidSavedAuctionSession(getSavedAuctionSession(id), id)) await resumeSavedAuction(id);
+        }));
+    }
+    for (const [type,id,title] of [["thisOrThat","this-or-that","This or That"],["imageDraft","image-draft","draft"],["tournament","tournament","tournament"],["channelQuiz","channel-quiz","quiz"]]) {
+        const game = state[type];
+        if(game.uiServer && game.uiServer!==state.activeServerId) continue;
+        if (type==="channelQuiz" && game?.uiType==="zoomQuiz") { if(game.screen==="play") add("Resume zoom quiz","zoomQuiz","zoom-quiz"); continue; }
+        if (game && !game.ended && !["setup","results","finished","home",undefined].includes(game.screen || game.stage) && (!game.serverId || game.serverId === state.activeServerId)) add("Resume " + title,type,id);
+    }
+    return links;
+}
+function uiAlerts() {
+    const rows = [];
+    const add = (label,type,id) => rows.push(photoEditorButton(label, () => openView(type,id)));
+    for (const trade of getAuctionTrades().filter(t => t.status === "pending")) {
+        add("Trade · " + getAuctionOwnerName(trade.fromOwnerId) + " → " + getAuctionOwnerName(trade.toOwnerId),"auctionOwner",trade.toOwnerId);
+    }
+    const sales = getPendingAuctionMarketSales().length;
+    if (sales) add("Market offers · " + sales,"auctionMarketInbox","auction-market-inbox");
+    const black = getAuctionBlackHearts().filter(h => !h.resolvedAt).length;
+    const flame = getAuctionFlamingHearts().filter(h => !h.resolvedAt).length + getPendingFlamingRewards().length;
+    if (black) add("Black Hearts · " + black,"auctionBlackHeart","black-heart");
+    if (flame) add("Flaming Hearts & rewards · " + flame,"auctionFlamingHeart","flaming-heart");
+    for (const sale of getAuctionHistory().filter(r => r.ownerId).slice(-3).reverse())
+        add(getAuctionOwnerName(sale.ownerId) + " bought for " + auctionMoney(sale.price),"auctionEconomy","auction-economy");
+    return rows;
+}
+function uiFavorites() {
+    return (uiPrefs().favorites || []).map(id => getChannelById(id)).filter(c => c && !c.hidden && !getChannelCategory(c.id)?.hidden)
+        .map(c => photoEditorButton("# " + c.name, () => openView("channel", c.id)));
+}
+function uiRecentLinks() {
+    return (uiRecent.get(state.activeServerId) || []).filter(v => v.type !== "channel" || getChannelById(v.id) && !getChannelById(v.id).hidden)
+        .map(v => photoEditorButton(v.label, () => openView(v.type, v.id)));
+}
+function uiHome(alertsOnly = false) {
+    const dialog = uiDialog(alertsOnly ? "Notifications" : getActiveServer().name + " · Home");
+    const blocks = { Favorites:uiFavorites(), "Quick start":uiQuickGames(), "Continue playing":uiShortcuts(), Recent:uiRecentLinks(), Notifications:uiAlerts() };
+    const off = new Set(uiPrefs().homeHidden || []);
+    const customize = uiGroup("Customize home");
+    for (const [name, buttons] of Object.entries(blocks)) {
+        if (alertsOnly && name !== "Notifications") continue;
+        const block = uiNode("section",null,"uiBlock");
+        block.hidden = !alertsOnly && off.has(name);
+        block.append(uiNode("h3",name), ...(buttons.length ? buttons : [uiNode("p",name === "Favorites" ? "Star a channel from its header menu." : "Nothing here yet.")]));
+        block.addEventListener("click", e => { if (e.target.closest("button")) dialog.close(); });
+        dialog.append(block);
+        const label = uiNode("label"), checkbox = photoEditorInput("checkbox", !off.has(name));
+        checkbox.onchange = () => {
+            block.hidden = !checkbox.checked;
+            if (block.hidden) off.add(name); else off.delete(name);
+            uiSave({homeHidden:[...off]});
+        };
+        label.append(checkbox, " " + name);
+        customize.append(label);
+    }
+    if (!alertsOnly) dialog.append(customize);
+}
+function uiNav() {
+    const links = uiNode("section", null, "uiNav");
+    links.append(photoEditorButton("Home", () => uiHome()), photoEditorButton("Notifications", () => uiHome(true)));
+    for (const [label, buttons] of [["Continue",uiShortcuts()],["Quick start",uiQuickGames()],["Favorites",uiFavorites()],["Recent",uiRecentLinks()]]) {
+        if (!buttons.length) continue;
+        const group = uiGroup(label, ...buttons);
+        group.open = label === "Continue" || label==="Favorites";
+        links.append(group);
+    }
+    return links;
+}
+function uiHeader() {
+    const area = document.querySelector(".topActions");
+    area.querySelector(".uiMore")?.remove();
+    document.body.classList.remove("uiBrowsing");
+    if (!newerUI() || !state.isUnlocked) return;
+    const more = photoEditorButton("•••", uiMore);
+    more.className = "uiMore";
+    more.setAttribute("aria-label","More actions");
+    area.append(more);
+    const {type,id} = state.activeView;
+    if (!["channel","blindAuction","auctionOwner","thisOrThat","auctionEconomy","imageDraft","tournament","collection","auctionSeasons","audioLibrary","auctionScrapbook"].includes(type)) return;
+    const list = uiRecent.get(state.activeServerId) || [];
+    uiRecent.set(state.activeServerId,[{type,id,label:els.activeTitle.textContent},...list.filter(v=>v.type!==type || v.id!==id)].slice(0,6));
+}
+function uiMore() {
+    const dialog = uiDialog("More actions");
+    const id = state.activeChannelId;
+    if (state.activeView.type === "channel") {
+        const favorites = new Set(uiPrefs().favorites || []);
+        dialog.append(photoEditorButton(favorites.has(id) ? "Remove favorite" : "☆ Favorite channel", async () => {
+            if (favorites.has(id)) favorites.delete(id); else favorites.add(id);
+            await uiSave({favorites:[...favorites]});
+            renderChannels();
+            dialog.close();
+        }));
+    }
+    for (const button of [els.chatTimerQuick,els.randomMessageBtn,els.comparePhotosBtn,els.lockWorkspaceBtn,els.deleteChannelBtn]) {
+        if (button && !button.hidden && !button.disabled) dialog.append(photoEditorButton(button.textContent, () => { dialog.close(); button.click(); }));
+    }
+}
+
+function uiPhotoMenu(card, ref) {
+    const [title,fav,hall,collection,history,react,audio,note,blur,hypno,caption,roulette,compare,hide,slides,cancel] = card.children;
+    const head = uiNode("header");
+    head.append(title,cancel);
+    const quick = uiNode("div",null,"uiTabs");
+    react.textContent = "React";
+    quick.append(react,fav,photoEditorButton("Info", () => { card.parentElement.remove(); uiPhotoInfo(ref); }));
+    const edits = uiGroup("Edit",caption,hypno,roulette,blur,note);
+    edits.open = true;
+    card.replaceChildren(head,quick,edits,uiGroup("Organize",collection,compare,hall,hide),uiGroup("More",history,slides,audio));
+}
+function uiPhotoInfo(ref) {
+    const photo = findAttachment(ref), dialog = uiDialog(photo?.note || photo?.name || "Photo info");
+    const item = getAuctionOwnership().find(i => auctionPhotoKey(i.ref) === auctionPhotoKey(ref));
+    const data = auctionMarketBreakdown(item || {ref},getAuctionMarketData());
+    const images = getThisOrThatInsights().images, index = images.findIndex(i => auctionPhotoKey(i.ref) === auctionPhotoKey(ref));
+    dialog.append(uiNode("p",index < 0 ? "Unranked" : "This or That · #" + (index+1) + " of " + images.length + " · " + images[index].wins + " wins · " + images[index].losses + " losses"),
+        uiNode("p",item ? "Owned by " + getAuctionOwnerName(item.ownerId) : "Unowned"),
+        uiNode("p","Reactions · " + ([...getPhotoReactionEmojis(ref)].join(" ") || "None")),
+        uiNode("h3","Market value · " + auctionMoney(data.value)),
+        uiNode("p",(data.price == null ? "Ranking estimate " : "Average of last price " + auctionMoney(data.price) + " and ranking estimate ") + auctionMoney(data.rankValue) +
+            ", plus " + auctionMoney(data.reactions*5) + " from reactions (rounded), plus " + auctionMoney(data.growth) + " in Black Heart growth."));
+    const events = getAuctionPhotoHistory(ref);
+    dialog.append(uiNode("h3","History"));
+    for (const event of events) dialog.append(uiNode("p",formatDate(event.date) + " · " + event.text));
+    if (!events.length) dialog.append(uiNode("p","No recorded transactions."));
+    dialog.append(photoEditorButton("Open source",()=> {
+        dialog.close();
+        document.querySelector(".imageViewer .imageViewerControls button")?.click();
+        void openPhotoSource(ref,{preview:false});
+    }));
+}
+function uiQuickReaction(ref) {
+    if (!ref) return;
+    const emoji = uiPrefs().emoji || "❤️";
+    if (!flamingHeartForPhoto(ref) && auctionPhotoMessage(ref)?.reactions?.includes(emoji)) return uiNotice("Already reacted " + emoji);
+    void addReaction(ref.messageId,ref.channelId,ref.attachmentId,emoji);
+}
+function uiBatch(action) {
+    const refs = [...state.selectedPhotoRefs];
+    if (action === "tag") return openPersonalTagEditor({ title:"Add tags to selected notes", tags:[], suggestions:knownPhotoTags(), help:"Existing tags are kept. Tags apply to the whole note.", onSave: tags => uiUpdateNotes(refs,{tags}) });
+    if (action === "favorite") return uiUpdateNotes(refs,{favorite:true}).catch(e=>alert(e.message));
+    const dialog = uiDialog("Move selected notes");
+    dialog.append(uiNode("p","Each selected photo moves with its entire note, including other attachments."));
+    const select = photoEditorField(dialog,"Destination",uiNode("select"));
+    for (const c of allChannels(getActiveServer()).filter(c => !c.hidden && !getChannelCategory(c.id)?.hidden && !isGalleryChannel(c) && !refs.some(r=>r.channelId===c.id)))
+        select.add(new Option("# " + c.name,c.id));
+    const move = photoEditorButton("Move notes",async () => {
+        move.disabled = true;
+        try { await uiUpdateNotes(refs,{to:select.value}); dialog.close(); }
+        catch (e) { alert(e.message); move.disabled = false; }
+    });
+    move.disabled = !select.value;
+    dialog.append(move);
+}
+async function uiUpdateNotes(refs, patch) {
+    const grouped = new Map();
+    for (const ref of refs) {
+        if (!grouped.has(ref.messageId)) grouped.set(ref.messageId,[]);
+        grouped.get(ref.messageId).push(ref);
+    }
+    await Promise.all(channelWriteQueues.values());
+    const updates = [], tx = db.transaction("messageItems","readwrite"), store = tx.objectStore("messageItems");
+    const done = transactionDone(tx);
+    for (const [id, photos] of grouped) {
+        const req = store.get(id);
+        req.onsuccess = () => {
+            const record = req.result;
+            if (!record || record.channel !== photos[0].channelId) { tx.abort(); return; }
+            const message = record.message;
+            if (patch.tags) message.tags = normalizedPersonalTags([...(message.tags||[]), ...patch.tags]);
+            if (patch.favorite) for (const a of message.attachments) if (photos.some(p=>p.attachmentId===a.id)) a.favorite = true;
+            const from = record.channel;
+            record.channel = patch.to || patch.original?.get(id) || from;
+            store.put(record);
+            updates.push({from, to:record.channel, message});
+        };
+    }
+    await done;
+    for (const {from,to,message} of updates) {
+        const list = state.messagesByChannel.get(from) || [];
+        if (from !== to) {
+            state.messagesByChannel.set(from,list.filter(m=>m.id!==message.id));
+            const target = state.messagesByChannel.get(to);
+            if (target && !target.some(m=>m.id===message.id)) target.push(message);
+            state.channelMessageCounts.set(from,Math.max(0,(state.channelMessageCounts.get(from) ?? list.length)-1));
+            if (state.channelMessageCounts.has(to)) state.channelMessageCounts.set(to,state.channelMessageCounts.get(to)+1);
+        } else state.messagesByChannel.set(from,list.map(m=>m.id===message.id ? message : m));
+        state.relocatedMessages.set(message.id,{channelId:to,message});
+    }
+    state.selectedPhotoRefs = [];
+    render();
+    if (patch.to) uiMoveUndo(updates);
+    else uiNotice("Updated " + updates.length + " notes");
+}
+function uiMoveUndo(updates) {
+    const original = new Map(updates.map(u=>[u.message.id,u.from]));
+    uiNotice("Moved " + updates.length + " notes",()=>uiUpdateNotes(updates.map(u=>({channelId:u.to,messageId:u.message.id})),{original}));
+}
+function uiAuctionTotals(people, balances, portfolios) {
+    const board = uiNode("section",null,"uiBoard");
+    const points = (state.structure.settings.auctionValueHistory||[]).filter(p=>p.serverId===state.activeServerId);
+    const last = points.at(-1), previous = points.at(-2);
+    board.append(uiNode("h3","Season standings"),uiNode("p","Cash + portfolio · " + auctionMoney(AUCTION_SEASON_TARGET_CENTS / 100) + " to finish"));
+    const rows = people.map(p=>({...p,total:(balances[p.id]||0)+(portfolios.get(p.id)?.value||0)})).sort((a,b)=>b.total-a.total);
+    for (const p of rows) {
+        const before = previous?.assets?.[p.id] ?? last?.openingAssets?.[p.id], after = last?.assets?.[p.id];
+        const prior = previous?.assets || last?.openingAssets;
+        const priorRank = prior ? 1 + Object.values(prior).filter(v=>v>before).length : 0;
+        const closingRank = after == null ? 0 : 1 + Object.values(last.assets).filter(v=>v>after).length;
+        const rankChange = priorRank-closingRank;
+        const delta = before == null || after == null ? "" : " · last auction " + (after>=before ? "+" : "−") + auctionMoney(Math.round(Math.abs(after-before)*100)/100) + (rankChange ? (rankChange>0?" ↑":" ↓")+Math.abs(rankChange) : "");
+        const row = photoEditorButton((1+rows.filter(other=>other.total>p.total).length) + ". " + p.name + " · " + auctionMoney(p.total) + delta,()=>openView("auctionOwner",p.id));
+        const meter = uiNode("progress");
+        meter.max = AUCTION_SEASON_TARGET_CENTS/100;
+        meter.value = p.total;
+        row.append(meter);
+        board.append(row);
+    }
+    return board;
+}
+function uiRecap(game) {
+    const box = uiNode("section",null,"uiBlock");
+    box.append(uiNode("h3","Auction recap"));
+    const market = getAuctionMarketData();
+    const closed = game.closedSeason;
+    const finalValues = new Map((closed?.people || []).flatMap(person =>
+        person.roster.map(item=>[auctionPhotoKey(item.ref), item.marketCents/100])));
+    const sold = game.results.filter(r=>r.ownerId).map(r=>{
+        const value = auctionResultPhotos(r).reduce((sum,p)=>sum+(finalValues.get(auctionPhotoKey(p.ref)) ?? auctionMarketValue(p,market)),0);
+        return {...r,margin:value-r.price};
+    }).sort((a,b)=>b.margin-a.margin);
+    const best = sold.find(r=>r.margin>0);
+    const missed = sold.find(r=>r.ownerId!=="john" && r.sellerId!=="john" && r.margin>0);
+    box.append(uiNode("p",sold.length + " purchases · " + (game.results.length-sold.length) + " unsold"));
+    for (const [label,r] of [["Best deal",best],["Missed opportunity",missed]]) if (r) {
+        if (label==="Missed opportunity" && best===missed) { box.append(uiNode("p","This was also your biggest missed opportunity.")); continue; }
+        box.append(uiNode("strong",label + " · " + getAuctionOwnerName(r.ownerId) + " paid " + auctionMoney(r.price) + ", " + auctionMoney(r.margin) + " below market"));
+        for (const photo of auctionResultPhotos(r)) box.append(photoEditorButton("View photo history",()=>openAuctionPhotoHistory(photo.ref)));
+    }
+    if (closed) {
+        box.append(uiNode("h3","Season " + closed.number + " · Final standings"));
+        for (const person of closed.people.filter(p=>p.place)) {
+            box.append(uiNode("p", person.place + ". " + person.name + " · " + auctionMoney(person.assetCents/100)));
+        }
+        return box;
+    }
+    const people = [{id:"john",name:"John"},...getAuctionBidders()];
+    const portfolios = new Map();
+    for (const item of getAuctionOwnership()) portfolios.set(item.ownerId,{value:(portfolios.get(item.ownerId)?.value||0)+auctionMarketValue(item,market)});
+    box.append(uiAuctionTotals(people,getAuctionBalances(),portfolios));
+    return box;
+}
+function uiProfileTab(page,ownerId) {
+    if (state.auctionOwnerTab === "history") {
+        const history = getAuctionHistory().filter(r=>r.ownerId===ownerId || r.sellerId===ownerId || r.bids?.some(b=>b.id===ownerId));
+        page.append(uiNode("h3","Auction history"));
+        for (const r of history.reverse()) page.append(uiNode("p",formatDate(r.createdAt)+" · "+(r.ownerId===ownerId?"Won":r.sellerId===ownerId?"Listed":"Bid")+" · "+auctionMoney(r.price||0)));
+        if (!history.length) page.append(uiNode("p","No auctions yet."));
+    } else {
+        const market = getAuctionMarketData();
+        page.append(uiNode("h3","Hearts"));
+        for (const heart of getAuctionBlackHearts().filter(h=>h.bidderId===ownerId)) page.append(auctionImageCard(heart.ref,"Black Heart · "+auctionMoney((heart.accruedCents||0)/100)+" growth"));
+        for (const heart of getAuctionFlamingHearts().filter(h=>h.bidderId===ownerId)) page.append(auctionImageCard(heart.ref,"Flaming Heart"),renderFlamingHeartLedger(heart,market));
+        if (!page.querySelector(".blindAuctionResult")) page.append(uiNode("p","No hearts yet."));
+    }
+    els.messages.append(page);
+}
+
+function uiEditorTools(container, mode, snapshot, apply) {
+    const bar = uiNode("div",null,"uiTabs");
+    const past = [], future = [];
+    let last = JSON.stringify(snapshot());
+    function record() {
+        const next = JSON.stringify(snapshot());
+        if (next === last) return;
+        past.push(last);
+        if (past.length>50) past.shift();
+        future.length = 0;
+        last = next;
+        refresh();
+    }
+    function change(from,to) {
+        if (!from.length) return;
+        to.push(last);
+        last = from.pop();
+        apply(JSON.parse(last));
+        refresh();
+    }
+    const undo = photoEditorButton("Undo",()=>change(past,future));
+    const redo = photoEditorButton("Redo",()=>change(future,past));
+    const select = uiNode("select");
+    select.setAttribute("aria-label","Saved presets");
+    function refresh() {
+        undo.disabled = !past.length;
+        redo.disabled = !future.length;
+    }
+    function presets() { return uiPrefs().presets?.[mode] || []; }
+    function load() {
+        select.replaceChildren(new Option("Load preset",""),...presets().map((p,i)=>new Option(p.name,i)));
+    }
+    select.onchange = () => {
+        if (select.value==="") return;
+        apply(structuredClone(presets()[select.value].value));
+        select.value="";
+        record();
+    };
+    const save = photoEditorButton("Save preset", async () => {
+        const name = prompt("Preset name")?.trim();
+        if (!name) return;
+        const saved = presets().filter(p=>p.name!==name);
+        saved.push({name,value:snapshot()});
+        await uiSave({presets:{...uiPrefs().presets,[mode]:saved}});
+        load();
+        save.textContent = "Saved ✓";
+        setTimeout(()=>save.textContent="Save preset",1500);
+    });
+    load();
+    bar.append(undo,redo,select,save);
+    container.prepend(bar);
+    for (const event of ["input","change","click"]) container.addEventListener(event, e=> {
+        if (!bar.contains(e.target) && e.target.type!=="file") record();
+    });
+    refresh();
+    return record;
+}
+const uiGameFields = {
+    thisOrThat:"mode layout prioritizeUnranked",
+    imageDraft:"mode count sourceType sourceId durationPreset bpmPreset playOrder censorMode censorMetric censorAreaStep censorGranularityStep censorReverse censorMysteryDirection punishmentWeighted censoredWeighted wheelWinnerStays wheelWinnerTimerSeconds",
+    tournament:"size sourceChannelId seeded thirdPlaceEnabled punishmentWeighted censoredWeighted",
+    channelQuiz:"useAllChannels channelIds answerMode",
+    zoomQuiz:"useAllChannels channelIds answerMode",
+    blindAuction:"count aiCount formatDraft punishmentWeighted censoredWeighted"
+};
+function uiRememberGame(type,game) {
+    if (!newerUI()) return;
+    game.uiServer=state.activeServerId;
+    const values = Object.fromEntries(uiGameFields[type].split(" ").filter(k=>game[k]!==undefined).map(k=>[k,structuredClone(game[k])]));
+    void uiSave({ games:{...uiPrefs().games,[type]:values} }).then(renderChannels).catch(()=>uiNotice("Could not save game preferences."));
+}
+function uiLoadGame(type) {
+    const game = state[type==="zoomQuiz" ? "channelQuiz" : type], saved = uiPrefs().games?.[type];
+    if (!game || !saved || (game.screen || game.stage)!=="setup") return;
+    for (const key of uiGameFields[type].split(" ")) if (Object.hasOwn(saved,key)) game[key]=structuredClone(saved[key]);
+}
+function uiQuickGames() {
+    const choices = [
+        ["thisOrThat","this-or-that","This or That"],["imageDraft","image-draft","Image draft"],
+        ["tournament","tournament","Random tournament"],["channelQuiz","channel-quiz","Channel quiz"],
+        ["zoomQuiz","zoom-quiz","Zoom quiz"],["blindAuction","blind-auction","Preview auction"]
+    ];
+    return choices.filter(([type])=>uiPrefs().games?.[type]).map(([type,id,label])=>photoEditorButton(label, async ()=>{
+        await openView(type,id);
+        if(state.activeView.type!==type) return;
+        if (type==="tournament") els.messages.querySelector("[data-random-draw]")?.click();
+        const start=els.messages.querySelector("[data-quick-start]");
+        if(start?.disabled) uiNotice("Review settings to start this game.");
+        else start?.click();
+    }));
+}
+async function uiRestoreDeleted(server,category,channel,records,index) {
+    if (!state.structure.servers.includes(server)) throw new Error("Workspace has changed.");
+    if (channel && !server.categories.includes(category)) throw new Error("The original folder is no longer available.");
+    for (const [id, messages] of records) {
+        await saveChannelMessages(id,messages);
+        state.messagesByChannel.set(id,messages);
+        state.channelMessageCounts.set(id,messages.length);
+    }
+    (channel ? category.channels : server.categories).splice(index,0,channel || category);
+    await saveStructure(state.structure);
+    render();
+}
+
+let uiLastScroll = 0;
+els.messages.addEventListener("click", e=>{
+    if(!e.target.closest("button,input,img,textarea,select")) document.body.classList.remove("uiBrowsing");
+});
+els.messages.addEventListener("scroll", () => {
+    const top=els.messages.scrollTop;
+    if (newerUI() && state.activeView.type==="channel" && !els.noteInput.matches(":focus")) {
+        if (top<48 || top<uiLastScroll-3) document.body.classList.remove("uiBrowsing");
+        else if (top>uiLastScroll+3) document.body.classList.add("uiBrowsing");
+    }
+    uiLastScroll=top;
+},{passive:true});
