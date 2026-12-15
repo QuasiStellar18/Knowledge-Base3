@@ -83,7 +83,7 @@ const UNLOCK_SESSION_KEY = "knowledgeDiscordUnlocked";
 const MAX_LOCAL_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_LOCAL_IMAGES_PER_SEND = 12;
 const IMAGE_DRAFT_WHEEL_SPIN_MS = 1800;
-const APP_BUILD_VERSION = "198";
+const APP_BUILD_VERSION = "199";
 const AUCTION_BLACK_HEART = "🖤";
 const AUCTION_BLACK_HEART_BASE_CENTS = 1200;
 const AUCTION_BLACK_HEART_CASH_PER_LOT = 1;
@@ -3038,7 +3038,7 @@ function hypnoStack(settings,pattern,patternOpacity,palette,speed,refresh) {
     }
     sync.onchange=sound.onchange=()=>{ if(previewing) startVoice(); };
     const audioSettings=()=>sync.checked ? {sound:sound.value,volume:+volume.value,bpm:tempo()} : null;
-    const note=uiNode("small","One cycle every four beats. GIFs keep the rhythm without sound.");
+    const note=uiNode("small","At 1×, one cycle takes four beats. Speed changes the animation while the beat stays steady.");
     panel.append(note);
     const color=photoEditorField(panel,"Animated gradients",photoEditorInput("checkbox",false));
     const counter=photoEditorField(panel,"Counter-rotation",photoEditorInput("checkbox",false));
@@ -3058,7 +3058,14 @@ function hypnoStack(settings,pattern,patternOpacity,palette,speed,refresh) {
             for(const [key,{name}] of Object.entries(hypnoColors)) colors.add(new Option(name,key));
             const alpha=photoEditorField(box,"Opacity",photoEditorInput("range",35,{min:0,max:100}));
             const rate=photoEditorField(box,"Speed",uiNode("select"));
-            for(const n of [-3,-2,-1,-.5,0,.5,1,2,3]) rate.add(new Option(n===0?"Still":Math.abs(n)+"×"+(n<0?" reverse":""),n));
+            rate.add(new Option("Still",0));
+            for(const direction of [1,-1]) {
+                const group=uiNode("optgroup");
+                group.label=direction===1 ? "Forward" : "Reverse";
+                for(const n of [.5,...Array.from({length:15},(_,i)=>i+1)])
+                    group.append(new Option(n+"×"+(direction<0?" reverse":""),direction*n));
+                rate.append(group);
+            }
             [type,colors,alpha,rate].forEach((input,j)=>{
                 input.value=layer[j];
                 input.oninput=()=>layer[j]=j>1 ? Number(input.value) : input.value;
@@ -3085,7 +3092,15 @@ function hypnoStack(settings,pattern,patternOpacity,palette,speed,refresh) {
         note.hidden=sound.parentElement.hidden=bpm.parentElement.hidden=!sync.checked;
         volume.parentElement.hidden=!sync.checked || sound.value==="off";
         if(volume.parentElement.hidden || !+volume.value) voice.stop();
-        speed.input.disabled=sync.checked;
+        // Whole cycles per four beats keep the GIF loop aligned with the sound.
+        const min=sync.checked ? "100" : "50", step=sync.checked ? "100" : "10";
+        if(speed.input.step!==step) {
+            const current=Number(speed.input.value);
+            speed.input.step="any";
+            speed.input.min=min;
+            speed.input.step=step;
+            speed.input.value=sync.checked ? Math.max(100,Math.round(current/100)*100) : current;
+        }
     }
     const tempo=()=>Math.min(300,Math.max(20,Math.round(+bpm.value)||100));
     bpm.onchange=()=>bpm.value=tempo();
@@ -3154,15 +3169,18 @@ function createHypnoPhotoControls(settings, canvas, update) {
     const overlayOpacity = photoEditorField(settings, "GIF opacity", photoEditorInput("range", 55, { min: 0, max: 100 }));
     const drawOpacity = photoEditorField(settings, "Spiral fill opacity", photoEditorInput("range", 100, { min: 0, max: 100 }));
     const animateDraw = photoEditorField(settings, "Animate drawn spirals", photoEditorInput("checkbox", true));
-    const drawSpeed = photoEditorSpeedField(settings, "Drawn spiral speed", { min: 0, max: 500, step: 25 });
-    const speed = photoEditorSpeedField(settings, "Animation speed", { min: 50, max: 200, step: 10 });
+    const drawSpeed = photoEditorSpeedField(settings, "Drawn spiral speed", { min: 0, max: 1500, step: 25 });
+    const speed = photoEditorSpeedField(settings, "Animation speed", { min: 50, max: 1500, step: 10 });
     const stack=hypnoStack(settings,pattern,patternOpacity,palette,speed,refresh);
     const motion = photoEditorField(settings, "Fixation-dot effect", document.createElement("select"));
     motion.append(new Option("Off", "none"), new Option("Expanding rings", "rings"), new Option("Stripe strobe", "stripes"),
         new Option("Ring strobe", "ring-strobe"), new Option("Rotating spokes", "spokes"), new Option("Radial pulse", "pulse"));
     appendPhotoEditorPatterns(motion, { fixation: true });
     const motionOpacity = photoEditorField(settings, "Motion effect opacity", photoEditorInput("range", 45, { min: 0, max: 100 }));
-    const motionSpeed = photoEditorSpeedField(settings, "Fixation effect speed", { min: 0, max: 500, step: 25 });
+    const motionSpeed = photoEditorSpeedField(settings, "Fixation effect speed", { min: 0, max: 1500, step: 25 });
+    const warning=uiNode("small","High speeds can cause rapid flashing, especially with strobes. Lower the speed if you’re sensitive to flashing lights.");
+    warning.setAttribute("role","status");
+    settings.append(warning);
     const format = photoEditorField(settings, "Save format", document.createElement("select"));
     format.append(new Option("Animated GIF", "gif"), new Option("Still PNG", "png"));
 
@@ -3209,6 +3227,9 @@ function createHypnoPhotoControls(settings, canvas, update) {
             button.disabled = Boolean(gesture);
         }
         stack.show();
+        warning.hidden = !motion.value.includes("strobe") && motion.value!=="stripes" &&
+            speed.multiplier()*Math.max(1, ...stack.layers().map(layer=>Math.abs(layer[3])),
+                motionActive?motionSpeed.multiplier():0, animateDraw.checked && regions.length?drawSpeed.multiplier():0)<5;
         const geometry = stack.layers().some(([style])=>PHOTO_EDITOR_WAVES.has(style)) || PHOTO_EDITOR_WAVES.has(pattern.value) || PHOTO_EDITOR_WAVES.has(motion.value) || motion.value==="ring-strobe";
         bands.parentElement.hidden = focus.parentElement.hidden = !geometry;
         dark.parentElement.hidden = light.parentElement.hidden = palette.value !== "custom";
@@ -3316,6 +3337,7 @@ function createHypnoPhotoControls(settings, canvas, update) {
             [pattern,patternOpacity,overlayOpacity,drawOpacity,speed.input,drawSpeed.input,motion,motionOpacity,motionSpeed.input,format].forEach((c,i)=>c.value=value.values[i]);
             [palette,dark,light,bands,focus].forEach((input,i)=>input.value=(value.appearance || ["mono","#000000","#ffffff","1",0])[i]);
             stack.apply(value.stack);
+            speed.input.value=value.values[4];
             animateDraw.checked=value.animate;
             Object.assign(centers,value.centers);
             regions.splice(0,regions.length,...value.regions.map(createPhotoEditorSpiralRegion).filter(Boolean));
@@ -3352,7 +3374,9 @@ function createHypnoPhotoControls(settings, canvas, update) {
         hasEdit: () => Boolean(overlay || stack.layers().length || pattern.value !== "none" || regions.length || motion.value !== "none"),
         saveAnimated: () => format.value === "gif",
         paint(context, progress, elapsed, showGuides) {
-            const phase = progress % 1, ink = stack.ink(appearance(),phase);
+            const beatPhase=progress%1;
+            if(stack.cycle()) progress*=speed.multiplier();
+            const phase = progress % 1, ink = stack.ink(appearance(),beatPhase);
             const { width, height } = context.canvas;
             const patternX = centers.pattern.x * width, patternY = centers.pattern.y * height;
             if (pattern.value !== "none") {
@@ -3362,7 +3386,7 @@ function createHypnoPhotoControls(settings, canvas, update) {
                 context.restore();
             }
             for(const [style,scheme,opacity,rate] of stack.layers()) {
-                const layerInk=stack.ink({...ink,colors:hypnoColors[scheme]},phase);
+                const layerInk=stack.ink({...ink,colors:hypnoColors[scheme]},beatPhase);
                 context.save();
                 context.globalAlpha=opacity/100;
                 paintPhotoEditorPattern(context,patternX,patternY,((progress*rate)%1+1)%1,style,layerInk);
@@ -12752,8 +12776,11 @@ function rouletteCardChannels(serverId) {
 }
 
 function rouletteCategory(type) {
-    return { id: crypto.randomUUID(), type, title: ROULETTE_CARD_TYPES.get(type),
-        entries: type === "task" ? [] : [createRouletteCardEntry(type)] };
+    // Only initialize fresh categories. Loaded cards retain their own entries.
+    const limits=type==="duration" ? [5,15,25,35,45] : type==="bpm" ? [80,90,100,110,120] : null;
+    const entries=limits ? limits.slice(1).map((max,i)=>({min:limits[i],max}))
+        : type==="task" ? [] : [createRouletteCardEntry(type)];
+    return {id:crypto.randomUUID(),type,title:ROULETTE_CARD_TYPES.get(type),entries};
 }
 
 // Playlist records contain ordered message IDs only. Resolve their covers at play time.
@@ -12882,8 +12909,8 @@ function rouletteExtras(serverId, options, onChange) {
                 if(!["bpm","duration"].includes(c.type) || !(n||jackpot)) continue;
                 const bpm=c.type==="bpm", delta=n*(bpm?5:2), limit=ROULETTE_NUMBER_LIMITS[c.type][1];
                 const target=bpm ? number(tempo,140) : number(seconds,45);
-                const adjust=v=>jackpot ? target : Math.min(limit,v+delta);
-                c.entries=c.entries.map(e=>({...e,min:adjust(e.min),max:adjust(e.max)}));
+                const adjust=v=>Math.min(limit,v+delta);
+                c.entries=jackpot ? [{min:target,max:target}] : c.entries.map(e=>({...e,min:adjust(e.min),max:adjust(e.max)}));
                 labels.push("+"+delta+(bpm?" BPM":"s"));
             }
             return jackpot ? "★ Jackpot" : labels.length ? "Escalation · "+labels.join(" · ") : "";
@@ -13323,7 +13350,7 @@ function openRouletteCardEditor({ message = null, channelId = null, photo = null
     const addHeading = document.createElement("strong");
     addHeading.textContent = "Add a category";
     const hint = document.createElement("p");
-    hint.textContent = "Each roll picks one option per category.";
+    hint.textContent = "Each die picks an option. For BPM and duration, it then picks a number in that range.";
     builder.append(addHeading, choices, hint, categories);
     if (editing) body.append(builder);
 
