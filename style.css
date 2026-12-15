@@ -8163,6 +8163,45 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 
 .photoCopyEditor > header { justify-content: space-between; margin-bottom: 12px; }
+
+.photoCopyEditor.photoEditorFullscreen {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right))
+        max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+    overflow: hidden;
+    border: 0;
+    border-radius: 0;
+    background: var(--chat-bg);
+}
+
+.photoEditorFullscreen .photoCopyEditorBody {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+    min-height: 0;
+}
+
+.photoCopyEditor.photoEditorFullscreen .photoCopyPreview {
+    position: static;
+    min-height: 0;
+}
+
+.photoCopyEditor.photoEditorFullscreen canvas {
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    object-fit: contain;
+    pointer-events: none;
+}
+
+.photoEditorFullscreen > [role="status"] { display: none; }
 .photoCopyEditor h2 { margin: 0; font-size: clamp(19px, 3vw, 26px); }
 .photoCopyEditor footer { margin-top: 12px; }
 .photoCopyEditor [role="status"]:empty { display: none; }
@@ -8190,6 +8229,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
     max-height: 70dvh;
     width: auto;
     height: auto;
+}
+
+.photoCopyPreview canvas.photoEditorCanvasActive {
     touch-action: none;
     cursor: crosshair;
 }
@@ -8207,7 +8249,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 
 .photoCopyEditor fieldset label {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 7.5rem);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 9.5rem);
     align-items: center;
     gap: 5px;
     font-size: 14px;
@@ -8221,7 +8263,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
     font-size: 16px;
 }
 
-.photoCopyEditor fieldset label:has(> :is(input[type="file"], textarea)) {
+.photoCopyEditor fieldset label:has(> :is(input[type="file"], textarea, select)) {
     grid-template-columns: minmax(0, 1fr);
 }
 
@@ -8237,6 +8279,51 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 
 .photoCopyEditor p { margin: 4px 0; color: var(--muted); }
 .photoCopyEditor button { min-height: 42px; padding: 5px 10px; }
+
+.photoCopyEditor fieldset > details { padding: 4px 0; }
+.photoCopyEditor fieldset > details summary { cursor: pointer; }
+.photoCopyEditor fieldset > details label { margin-top: 8px; }
+
+.photoEditorActions button[aria-pressed="true"] {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+
+.photoEditorSpeed {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 3.25em;
+    align-items: center;
+    gap: 6px;
+    text-align: right;
+}
+
+.photoEditorWorkspacePicker {
+    width: min(100% - 20px, 760px);
+}
+
+.photoEditorPickerControls {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 10px;
+}
+
+.photoEditorPickerControls label {
+    display: grid;
+    align-content: start;
+    gap: 4px;
+}
+
+.photoEditorPickerControls input { width: 100%; }
+.photoEditorWorkspacePicker .adventureMediaPickerGrid {
+    grid-template-columns: repeat(auto-fill, minmax(min(110px, 100%), 1fr));
+    max-height: 54dvh;
+    margin-bottom: 10px;
+}
+
+@media (min-width: 641px) {
+    .photoCopyPreview { position: sticky; top: 0; }
+}
 
 @media (max-width: 640px) {
     .photoCopyEditorBody { grid-template-columns: minmax(0, 1fr); }
