@@ -83,7 +83,7 @@ const UNLOCK_SESSION_KEY = "knowledgeDiscordUnlocked";
 const MAX_LOCAL_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_LOCAL_IMAGES_PER_SEND = 12;
 const IMAGE_DRAFT_WHEEL_SPIN_MS = 1800;
-const APP_BUILD_VERSION = "191";
+const APP_BUILD_VERSION = "195";
 const AUCTION_BLACK_HEART = "🖤";
 const AUCTION_BLACK_HEART_BASE_CENTS = 1200;
 const AUCTION_BLACK_HEART_CASH_PER_LOT = 1;
@@ -461,6 +461,7 @@ function lockWorkspace() {
     stopMetronome();
     stopRandomZoomSlideshow();
     stopRouletteSlideshow({ restoreMetronome: false, render: false });
+    document.querySelectorAll(".rouletteCardRound[open], .rouletteCardEditor[open]").forEach((dialog) => dialog.close());
     stopImageDraftSlideshow({ restoreMetronome: false, render: false });
     clearImageDraftWheelTimer();
     stopImageDraftWinnerStay({ render: false });
@@ -756,6 +757,7 @@ function normalizeMessages(messages) {
             tags: Array.isArray(message.tags) ? message.tags : extractTags(message.text || ""),
             attachments: Array.isArray(message.attachments) ? message.attachments : [],
             linkedPhotoRefs: Array.isArray(message.linkedPhotoRefs) ? message.linkedPhotoRefs.filter((ref) => ref?.channelId && ref?.messageId && ref?.attachmentId) : [],
+            ...(message.rouletteCard?.version === 1 ? { rouletteCard: message.rouletteCard } : {}),
             censoredFrom: message.censoredFrom?.channelId && message.censoredFrom?.messageId && message.censoredFrom?.attachmentId
                 ? structuredClone(message.censoredFrom)
                 : null
@@ -1161,6 +1163,9 @@ function renderGamesViews() {
     group.appendChild(header);
     if (!state.gamesFolderCollapsed) {
         group.appendChild(renderSmartChannelRow({
+            id: "roulette-card", type: "rouletteCardEditor", label: "roulette cards", prefix: "🎲", title: "Create a roulette card with dice, media, and tasks"
+        }));
+        group.appendChild(renderSmartChannelRow({
             id: "roulette-slideshow",
             type: "rouletteSlideshow",
             label: "roulette slideshow",
@@ -1253,6 +1258,10 @@ function renderSmartChannelRow(view) {
     select.addEventListener("click", async () => {
         if (view.type === "photoEditor") {
             openPhotoCopyEditor(view.id);
+            return;
+        }
+        if (view.type === "rouletteCardEditor") {
+            openRouletteCardEditor();
             return;
         }
         await openView(view.type, view.id);
@@ -1924,6 +1933,12 @@ function renderMessages() {
         return;
     }
 
+    const showRouletteCards = state.activeView.type === "channel" && isRouletteCardChannel(activeChannel);
+    if (showRouletteCards) {
+        const create = photoEditorButton("New roulette card", () => openRouletteCardEditor());
+        create.className = "focusModeButton";
+        els.messages.appendChild(create);
+    }
     const allMessages = getVisibleMessages();
     const focus = state.activeView.type === "channel" && state.sourceFocus?.channelId === state.activeChannelId ? state.sourceFocus : null;
     const messages = focus ? allMessages.filter((entry) => (entry.message || entry).id === focus.messageId) : allMessages.slice(-state.visibleMessageLimit);
@@ -1954,7 +1969,7 @@ function renderMessages() {
         return;
     }
 
-    if (usesPhotoGrid()) {
+    if (usesPhotoGrid() && !showRouletteCards) {
         renderPhotoGrid(messages);
     } else {
         messages.forEach((entry) => {
@@ -2235,6 +2250,7 @@ function openPhotoActionSheet({ message, attachment, channelId, viewerItems, vie
         action("Blur regions & copy to #censored", () => openCensorEditor({ attachment, channelId, sourceRef: ref })),
         action("Edit in Hypno", () => openPhotoCopyEditor("hypno", attachment, ref)),
         action("Add captions", () => openPhotoCopyEditor("captioned", attachment, ref)),
+        action("Create roulette card", () => openRouletteCardEditor({ photo: attachment, channelId })),
         action(state.selectedPhotoRefs.some((item) => photoRefKey(item) === photoRefKey(ref)) ? "Remove from compare" : "Add to compare (select 2–4 photos)", () => togglePhotoSelection(ref, !state.selectedPhotoRefs.some((item) => photoRefKey(item) === photoRefKey(ref)))),
         action(attachment.hidden ? "Unhide photo" : "Hide photo", () => toggleAttachmentFlag(ref, "hidden"), !attachment.hidden),
         action("Start slideshow", () => openSlideshow(viewerItems?.length ? viewerItems : [{ attachment, alt: alt || attachment.name || "Local photo", channelName: getChannelById(channelId)?.name || "channel", date: message.createdAt, tags: message.tags || [] }])),
@@ -2286,8 +2302,7 @@ function loadPhotoEditorImage(attachment) {
     });
 }
 
-async function savePhotoEditorCopy(serverId, channelName, blob, originalName, captionText = "") {
-    if (!(await hasSpaceForLocalFiles([blob]))) return null;
+async function getPhotoOutputChannel(serverId, channelName) {
     const server = state.structure.servers.find(({ id }) => id === serverId);
     if (!server) throw new Error("The source workspace is unavailable.");
     let channel = allChannels(server).find((item) => normalizeChannelName(item.name) === channelName);
@@ -2304,6 +2319,12 @@ async function savePhotoEditorCopy(serverId, channelName, blob, originalName, ca
         renderChannels();
     }
     if (isGalleryChannel(channel)) throw new Error(`Rename the existing #${channelName} gallery before saving.`);
+    return channel;
+}
+
+async function savePhotoEditorCopy(serverId, channelName, blob, originalName, captionText = "") {
+    if (!(await hasSpaceForLocalFiles([blob]))) return null;
+    const channel = await getPhotoOutputChannel(serverId, channelName);
     const extension = blob.type === "image/gif" ? "gif" : "png";
     const name = (originalName || "photo").replace(/\.[^.]+$/, "") || "photo";
     const attachment = fileToAttachment(new File([blob], `${name}-${channelName}.${extension}`, { type: blob.type }));
@@ -2317,10 +2338,10 @@ async function savePhotoEditorCopy(serverId, channelName, blob, originalName, ca
     return channel;
 }
 
-function openPhotoEditorWorkspacePicker(serverId, initialChannelId, choose) {
+function openPhotoEditorWorkspacePicker(serverId, initialChannelId, choose, { channelIds } = {}) {
     const server = state.structure.servers.find(({ id }) => id === serverId);
     const channels = server?.categories.filter((category) => !category.hidden)
-        .flatMap((category) => category.channels.filter((channel) => !channel.hidden)) || [];
+        .flatMap((category) => category.channels.filter((channel) => !channel.hidden && (!channelIds || channelIds.includes(channel.id)))) || [];
     const picker = document.createElement("dialog"), header = document.createElement("header"), title = document.createElement("h2");
     const controls = document.createElement("div"), grid = document.createElement("div"), status = document.createElement("p");
     picker.className = "photoCopyEditor photoEditorWorkspacePicker";
@@ -2349,7 +2370,7 @@ function openPhotoEditorWorkspacePicker(serverId, initialChannelId, choose) {
     }
 
     function showMore() {
-        for (const { attachment, label } of matches.slice(shown, shown + 24)) {
+        for (const { attachment, label, ref } of matches.slice(shown, shown + 24)) {
             const image = document.createElement("img"), text = document.createElement("span");
             image.alt = "";
             image.loading = "lazy";
@@ -2360,7 +2381,7 @@ function openPhotoEditorWorkspacePicker(serverId, initialChannelId, choose) {
             text.textContent = label;
             const button = photoEditorButton("", () => {
                 picker.close();
-                choose(attachment, channelSelect.value);
+                choose(attachment, ref.channelId, ref);
             });
             button.append(image, text);
             grid.appendChild(button);
@@ -2395,6 +2416,7 @@ function openPhotoEditorWorkspacePicker(serverId, initialChannelId, choose) {
                 .filter((attachment) => attachment.type?.startsWith("image/") && shouldShowAttachment(attachment))
                 .map((attachment) => ({
                     attachment,
+                    ref: { channelId, messageId: message.id, attachmentId: attachment.id },
                     label: attachment.note || attachment.name || "Workspace photo",
                     searchText: `${attachment.name || ""} ${attachment.note || ""} ${message.text || ""}`.toLowerCase()
                 })));
@@ -2435,10 +2457,11 @@ function openPhotoCopyEditor(mode, source = null, sourceRef = null) {
     heading.textContent = hypno ? "Hypno editor" : "Caption editor";
     dialog.setAttribute("aria-label", heading.textContent);
     const close = photoEditorButton("Close", () => dialog.close());
-    const fullscreenButton = photoEditorButton("Full-screen preview", () => setFullscreen(!fullscreen));
+    const fullscreenButton = photoEditorButton("Full-screen preview", () => setEditorView(editorView === "preview" ? "edit" : "preview"));
+    const focusButton = photoEditorButton("Focus drawing", () => setEditorView("draw"));
     const headerActions = document.createElement("div");
     headerActions.className = "photoEditorActions";
-    headerActions.append(fullscreenButton, close);
+    headerActions.append(fullscreenButton, focusButton, close);
     header.append(heading, headerActions);
     body.className = "photoCopyEditorBody";
     status.setAttribute("role", "status");
@@ -2449,12 +2472,18 @@ function openPhotoCopyEditor(mode, source = null, sourceRef = null) {
     empty.textContent = "Choose a background photo.";
     preview.className = "photoCopyPreview";
     preview.append(empty, canvas);
-    body.append(preview, settings);
+    const focusSidebar = document.createElement("aside"), focusTools = document.createElement("div");
+    focusSidebar.className = "photoEditorFocusSidebar";
+    focusSidebar.setAttribute("aria-label", "Drawing tools");
+    focusTools.className = "photoEditorActions";
+    const exitFocus = photoEditorButton("Exit focus", () => setEditorView("edit"));
+    focusSidebar.append(focusTools, exitFocus);
+    body.append(preview, settings, focusSidebar);
     dialog.append(header, body, footer, status);
 
     let background = null, backgroundAnimation = null, filename = "", loading = false, saving = false, loadId = 0;
     let frame = 0, elapsed = 0, playing = false, previousFrameAt = 0, destination = null;
-    let fullscreen = false, normalScrollTop = 0;
+    let editorView = "edit", normalScrollTop = 0;
     let pickerChannelId = sourceRef?.channelId || getActiveChannel()?.id;
     const choosePhoto = photoEditorButton("Choose workspace photo", () => {
         pause();
@@ -2479,7 +2508,10 @@ function openPhotoCopyEditor(mode, source = null, sourceRef = null) {
     footer.append(play, save, destinationButton);
 
     const editor = hypno ? createHypnoPhotoControls(settings, canvas, update) : createCaptionPhotoControls(settings, canvas, update);
-    const loopDuration = () => editor.loopDuration?.(backgroundAnimation?.duration) || backgroundAnimation?.duration || 1;
+    function animationTiming() {
+        const mediaDuration = backgroundAnimation?.duration;
+        return editor.animationTiming?.(mediaDuration) || { cycle: mediaDuration || 1, duration: mediaDuration || 1 };
+    }
     function paint(target, time, animated, showGuides = false) {
         if (!background || !target) return;
         const { width, height } = target.canvas;
@@ -2490,40 +2522,49 @@ function openPhotoCopyEditor(mode, source = null, sourceRef = null) {
         }
         const photo = backgroundAnimation ? photoEditorGifFrameAt(backgroundAnimation, time) : background;
         target.drawImage(photo, 0, 0, width, height);
-        const duration = loopDuration();
-        editor.paint(target, time % duration / duration, time, showGuides);
+        editor.paint(target, time / animationTiming().cycle, time, showGuides);
     }
     function update() {
         const drawing = Boolean(editor.isDrawing?.()), canPlay = hypno || Boolean(backgroundAnimation);
-        save.disabled = fullscreen || !background || loading || saving || editor.loading() || drawing || !(editor.hasEdit() || (hypno && backgroundAnimation));
-        save.hidden = fullscreen;
-        settings.hidden = fullscreen;
-        settings.disabled = saving || fullscreen;
-        close.hidden = fullscreen;
-        destinationButton.hidden = fullscreen || !destination;
+        const enlarged = editorView !== "edit", focused = editorView === "draw";
+        save.disabled = enlarged || !background || loading || saving || editor.loading() || drawing || !(editor.hasEdit() || (hypno && backgroundAnimation));
+        save.hidden = enlarged;
+        header.hidden = focused;
+        settings.hidden = enlarged;
+        settings.disabled = saving || editorView === "preview";
+        close.hidden = enlarged;
+        focusSidebar.hidden = !focused;
+        exitFocus.disabled = drawing;
+        destinationButton.hidden = enlarged || !destination;
         destinationButton.disabled = saving;
         fullscreenButton.hidden = !background;
-        fullscreenButton.disabled = loading || saving || drawing;
+        focusButton.hidden = !hypno || !background || enlarged;
+        fullscreenButton.disabled = focusButton.disabled = loading || saving || drawing;
         play.hidden = !canPlay;
         play.disabled = !background || loading || saving;
-        footer.hidden = fullscreen && !canPlay;
-        paint(context, elapsed, false, !fullscreen);
+        footer.hidden = focused || (enlarged && !canPlay);
+        paint(context, elapsed, false, editorView !== "preview");
     }
-    function setFullscreen(active) {
-        if (active && fullscreenButton.disabled) return;
-        if (active) normalScrollTop = dialog.scrollTop;
-        fullscreen = active;
-        dialog.classList.toggle("photoEditorFullscreen", active);
-        fullscreenButton.textContent = active ? "Exit full screen" : "Full-screen preview";
+    function setEditorView(view) {
+        const previousView = editorView;
+        if (view === previousView || (view !== "edit" && fullscreenButton.disabled)) return;
+        if (previousView === "edit") normalScrollTop = dialog.scrollTop;
+        editorView = view;
+        dialog.classList.toggle("photoEditorFullscreen", view !== "edit");
+        dialog.classList.toggle("photoEditorDrawingFocus", view === "draw");
+        fullscreenButton.textContent = view === "preview" ? "Exit full screen" : "Full-screen preview";
+        if (view === "draw") pause();
+        if (view === "draw" || previousView === "draw") editor.setFocusTools?.(view === "draw" ? focusTools : null);
         update();
-        fullscreenButton.focus({ preventScroll: true });
-        if (!active) dialog.scrollTop = normalScrollTop;
+        const focusTarget = view === "draw" ? focusTools.querySelector("button") : previousView === "draw" ? focusButton : fullscreenButton;
+        focusTarget?.focus({ preventScroll: true });
+        if (view === "edit") dialog.scrollTop = normalScrollTop;
     }
     function showFrame(now) {
         if (!playing) return;
-        elapsed = (elapsed + Math.max(0, now - previousFrameAt) * (editor.speed?.() || 1)) % loopDuration();
+        elapsed = (elapsed + Math.max(0, now - previousFrameAt) * (editor.speed?.() || 1)) % animationTiming().duration;
         previousFrameAt = now;
-        paint(context, elapsed, false, !fullscreen);
+        paint(context, elapsed, false, editorView !== "preview");
         frame = requestAnimationFrame(showFrame);
     }
     function pause() {
@@ -2565,6 +2606,7 @@ function openPhotoCopyEditor(mode, source = null, sourceRef = null) {
             const scale = Math.min(1, 1600 / Math.max(photo.naturalWidth, photo.naturalHeight));
             canvas.width = Math.max(1, Math.round(photo.naturalWidth * scale));
             canvas.height = Math.max(1, Math.round(photo.naturalHeight * scale));
+            canvas.style.setProperty("--photo-editor-aspect", canvas.width / canvas.height);
             canvas.hidden = false;
             empty.hidden = true;
             elapsed = 0;
@@ -2588,10 +2630,11 @@ function openPhotoCopyEditor(mode, source = null, sourceRef = null) {
             update();
             let blob;
             if (editor.saveAnimated()) {
-                const duration = loopDuration();
+                const { duration } = animationTiming();
                 blob = await encodePhotoEditorGIF(canvas.width, canvas.height, duration / editor.speed(),
                     (target, progress) => paint(target, progress * duration, true));
             } else {
+                paint(context, elapsed, false);
                 blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
             }
             if (!blob) throw new Error("The edited image could not be created.");
@@ -2614,8 +2657,8 @@ function openPhotoCopyEditor(mode, source = null, sourceRef = null) {
         if (file) void setBackground(fileToAttachment(file));
     });
     dialog.addEventListener("cancel", (event) => {
-        if (saving || fullscreen) event.preventDefault();
-        if (fullscreen) setFullscreen(false);
+        if (saving || editorView !== "edit") event.preventDefault();
+        if (editorView !== "edit" && !editor.isDrawing?.()) setEditorView("edit");
     });
     dialog.addEventListener("close", () => { loadId++; pause(); editor.close?.(); dialog.remove(); });
     document.body.appendChild(dialog);
@@ -2634,10 +2677,29 @@ function photoEditorPoint(canvas, event) {
 }
 
 function createCaptionPhotoControls(settings, canvas, update) {
-    const captions = [{ text: "", size: 8, color: "#ffffff", x: .5, y: .82 }];
+    const fonts = new Map([
+        ["System", "system-ui, sans-serif"],
+        ["Serif", "Georgia, serif"],
+        ["Monospace", "ui-monospace, Menlo, Consolas, monospace"],
+        ["Rounded", 'ui-rounded, "Arial Rounded MT Bold", system-ui, sans-serif'],
+        ["Condensed", 'Impact, "Arial Narrow", "Helvetica Neue", sans-serif'],
+        ["Handwritten", '"Segoe Print", "Bradley Hand", cursive'],
+        ["Humanist sans", '"Gill Sans", "Trebuchet MS", sans-serif'],
+        ["Book serif", '"Times New Roman", Times, serif'],
+        ["Old-style serif", 'Palatino, "Palatino Linotype", "Book Antiqua", Georgia, serif'],
+        ["Slab serif", 'Rockwell, "Rockwell Nova", "Roboto Slab", Georgia, serif'],
+        ["Typewriter", '"Courier New", Courier, monospace']
+    ]);
+    const captions = [{ text: "", font: "System", size: 8, color: "#ffffff", x: .5, y: .82 }];
     const selected = photoEditorField(settings, "Caption", document.createElement("select"));
     const content = photoEditorField(settings, "Text", document.createElement("textarea"));
     content.rows = 3;
+    const font = photoEditorField(settings, "Font", document.createElement("select"));
+    for (const [name, family] of fonts) {
+        const option = new Option(name);
+        option.style.fontFamily = family;
+        font.add(option);
+    }
     const size = photoEditorField(settings, "Text size", photoEditorInput("range", 8, { min: 2, max: 22 }));
     const color = photoEditorField(settings, "Text color", photoEditorInput("color", "#ffffff"));
     let index = 0;
@@ -2646,7 +2708,7 @@ function createCaptionPhotoControls(settings, canvas, update) {
     const arrange = document.createElement("div");
     arrange.className = "photoEditorActions";
     const add = photoEditorButton("Add caption", () => {
-        captions.push({ text: "", size: 8, color: "#ffffff", x: .5, y: .22 });
+        captions.push({ text: "", font: captions[index]?.font || "System", size: 8, color: "#ffffff", x: .5, y: .22 });
         index = captions.length - 1;
         refresh();
         content.focus();
@@ -2662,16 +2724,19 @@ function createCaptionPhotoControls(settings, canvas, update) {
         selected.replaceChildren(...captions.map((_, position) => new Option(`Caption ${position + 1}`, position)));
         selected.selectedIndex = index;
         const current = captions[index];
-        for (const control of [selected, content, size, color, remove]) control.disabled = !current;
+        for (const control of [selected, content, font, size, color, remove]) control.disabled = !current;
         content.value = current?.text || "";
+        font.value = current?.font || "System";
+        font.style.fontFamily = fonts.get(font.value);
         size.value = current?.size || 8;
         color.value = current?.color || "#ffffff";
         update();
     }
     selected.addEventListener("change", () => { index = selected.selectedIndex; refresh(); });
-    for (const [control, key] of [[content, "text"], [size, "size"], [color, "color"]]) {
+    for (const [control, key] of [[content, "text"], [font, "font"], [size, "size"], [color, "color"]]) {
         control.addEventListener("input", () => {
             captions[index][key] = key === "size" ? Number(control.value) : control.value;
+            if (key === "font") font.style.fontFamily = fonts.get(font.value);
             update();
         });
     }
@@ -2692,7 +2757,7 @@ function createCaptionPhotoControls(settings, canvas, update) {
                 const text = caption.text.trim();
                 if (!text) continue;
                 const fontSize = Math.max(6, Math.min(width, height) * caption.size / 100), lineHeight = fontSize * 1.18;
-                context.font = `700 ${fontSize}px system-ui, sans-serif`;
+                context.font = `700 ${fontSize}px ${fonts.get(caption.font)}`;
                 context.textAlign = "center";
                 context.textBaseline = "middle";
                 context.lineJoin = "round";
@@ -2727,24 +2792,40 @@ function wrapPhotoCaption(text, context, width) {
     return [...lines, line];
 }
 
+function photoEditorSpeedField(settings, label, limits) {
+    const input = photoEditorInput("range", 100, limits);
+    const value = document.createElement("output"), control = document.createElement("span");
+    const multiplier = () => Number(input.value) / 100;
+    control.className = "photoEditorSpeed";
+    value.setAttribute("aria-hidden", "true");
+    control.append(input, value);
+    photoEditorField(settings, label, control);
+    return {
+        input, multiplier,
+        refresh() {
+            value.textContent = `${multiplier()}×`;
+            input.setAttribute("aria-valuetext", value.textContent);
+        }
+    };
+}
+
 function createHypnoPhotoControls(settings, canvas, update) {
     const pattern = photoEditorField(settings, "Background pattern", document.createElement("select"));
-    pattern.append(new Option("None", "none"), new Option("Classic spiral", "spiral"), new Option("Pinwheel spiral", "pinwheel"),
-        new Option("Vortex spiral", "vortex"), new Option("Pulsing rings", "rings"), new Option("Pulsing diamonds", "diamonds"));
+    pattern.append(new Option("None", "none"));
+    appendPhotoEditorPatterns(pattern);
     const patternOpacity = photoEditorField(settings, "Pattern opacity", photoEditorInput("range", 45, { min: 0, max: 100 }));
     const gif = photoEditorField(settings, "Transparent spiral GIF", photoEditorInput("file", "", { accept: "image/gif,.gif" }));
     const overlayOpacity = photoEditorField(settings, "GIF opacity", photoEditorInput("range", 55, { min: 0, max: 100 }));
     const drawOpacity = photoEditorField(settings, "Spiral fill opacity", photoEditorInput("range", 100, { min: 0, max: 100 }));
-    const speed = photoEditorInput("range", 100, { min: 50, max: 200, step: 10 });
-    const speedValue = document.createElement("output"), speedControl = document.createElement("span");
-    speedControl.className = "photoEditorSpeed";
-    speedValue.setAttribute("aria-hidden", "true");
-    speedControl.append(speed, speedValue);
-    photoEditorField(settings, "Animation speed", speedControl);
+    const animateDraw = photoEditorField(settings, "Animate drawn spirals", photoEditorInput("checkbox", true));
+    const drawSpeed = photoEditorSpeedField(settings, "Drawn spiral speed", { min: 0, max: 500, step: 25 });
+    const speed = photoEditorSpeedField(settings, "Animation speed", { min: 50, max: 200, step: 10 });
     const motion = photoEditorField(settings, "Fixation-dot effect", document.createElement("select"));
     motion.append(new Option("Off", "none"), new Option("Expanding rings", "rings"), new Option("Stripe strobe", "stripes"),
         new Option("Ring strobe", "ring-strobe"), new Option("Rotating spokes", "spokes"), new Option("Radial pulse", "pulse"));
+    appendPhotoEditorPatterns(motion, { fixation: true });
     const motionOpacity = photoEditorField(settings, "Motion effect opacity", photoEditorInput("range", 45, { min: 0, max: 100 }));
+    const motionSpeed = photoEditorSpeedField(settings, "Fixation effect speed", { min: 0, max: 500, step: 25 });
     const format = photoEditorField(settings, "Save format", document.createElement("select"));
     format.append(new Option("Animated GIF", "gif"), new Option("Still PNG", "png"));
 
@@ -2752,14 +2833,23 @@ function createHypnoPhotoControls(settings, canvas, update) {
     drawing.textContent = "Draw an outline on the photo. Releasing your finger or mouse fills it with a black-and-white spiral.";
     fixation.textContent = "Play the preview and look at the dot. To move it, choose Place motion center, then tap or drag on the photo.";
     status.setAttribute("role", "status");
-    let overlay = null, loading = false, version = 0, gesture = null, canvasTool = null;
-    let center = { x: .5, y: .5 };
+    let overlay = null, loading = false, version = 0, gesture = null, canvasTool = null, lastDrawPhase = 0;
+    const centers = { pattern: { x: .5, y: .5 }, motion: { x: .5, y: .5 } };
     const regions = [];
     const tools = document.createElement("div");
     tools.className = "photoEditorActions";
-    const draw = photoEditorButton("Enable draw", () => { canvasTool = canvasTool === "draw" ? null : "draw"; refresh(); });
+    const toolButton = (label, tool) => photoEditorButton(label, () => {
+        canvasTool = canvasTool === tool ? null : tool;
+        refresh();
+    });
+    const draw = toolButton("Enable draw", "draw");
     const undo = photoEditorButton("Undo fill", () => { regions.pop(); refresh(); });
-    const place = photoEditorButton("Place motion center", () => { canvasTool = canvasTool === "center" ? null : "center"; refresh(); });
+    const placeMotion = toolButton("Place motion center", "motion");
+    const placePattern = toolButton("Place pattern center", "pattern");
+    const patternActions = document.createElement("div");
+    patternActions.className = "photoEditorActions";
+    patternActions.appendChild(placePattern);
+    pattern.parentElement.after(patternActions);
     const removeOverlay = photoEditorButton("Remove GIF", () => {
         version++;
         gif.value = "";
@@ -2771,29 +2861,34 @@ function createHypnoPhotoControls(settings, canvas, update) {
     });
     settings.insertBefore(drawing, pattern.parentElement);
     settings.insertBefore(tools, pattern.parentElement);
-    tools.append(draw, undo, place, removeOverlay);
+    tools.append(draw, undo, placeMotion, removeOverlay);
     settings.append(fixation, status);
 
     function refresh() {
-        const motionActive = motion.value !== "none";
-        if (!motionActive && canvasTool === "center") canvasTool = null;
-        const drawingEnabled = canvasTool === "draw", placingCenter = canvasTool === "center";
-        draw.setAttribute("aria-pressed", String(drawingEnabled));
-        draw.disabled = place.disabled = Boolean(gesture);
-        drawing.hidden = !drawingEnabled;
-        place.hidden = !motionActive;
-        place.setAttribute("aria-pressed", String(placingCenter));
+        const motionActive = motion.value !== "none", patternActive = pattern.value !== "none";
+        if ((!motionActive && canvasTool === "motion") || (!patternActive && canvasTool === "pattern")) canvasTool = null;
+        for (const [tool, button] of [["draw", draw], ["motion", placeMotion], ["pattern", placePattern]]) {
+            button.setAttribute("aria-pressed", String(canvasTool === tool));
+            button.disabled = Boolean(gesture);
+        }
+        drawing.hidden = canvasTool !== "draw";
+        placeMotion.hidden = !motionActive;
+        patternActions.hidden = !patternActive;
         canvas.classList.toggle("photoEditorCanvasActive", Boolean(canvasTool));
-        canvas.setAttribute("aria-label", drawingEnabled ? "Photo preview. Draw an outline to fill the area with a spiral."
-            : placingCenter ? "Photo preview. Tap or use the arrow keys to move the fixation dot." : "Photo preview");
+        const previewLabels = {
+            draw: "Photo preview. Draw an outline to fill the area with a spiral.",
+            motion: "Photo preview. Tap or use the arrow keys to move the fixation dot.",
+            pattern: "Photo preview. Tap, drag or use the arrow keys to move the background pattern center."
+        };
+        canvas.setAttribute("aria-label", previewLabels[canvasTool] || "Photo preview");
         undo.disabled = !regions.length || Boolean(gesture);
         removeOverlay.hidden = !loading && !overlay && !gif.value;
         fixation.hidden = !motionActive;
-        patternOpacity.disabled = pattern.value === "none";
+        patternOpacity.disabled = !patternActive;
         motionOpacity.disabled = !motionActive;
-        const speedText = `${Number(speed.value) / 100}×`;
-        speedValue.textContent = speedText;
-        speed.setAttribute("aria-valuetext", speedText);
+        drawSpeed.input.disabled = !animateDraw.checked;
+        motionSpeed.input.disabled = !motionActive;
+        for (const control of [speed, drawSpeed, motionSpeed]) control.refresh();
         update();
     }
 
@@ -2821,15 +2916,15 @@ function createHypnoPhotoControls(settings, canvas, update) {
     canvas.addEventListener("pointerdown", (event) => {
         if (!canvasTool || settings.disabled || gesture || event.button !== 0) return;
         const point = photoEditorPoint(canvas, event);
-        gesture = { id: event.pointerId, placeCenter: canvasTool === "center", points: [point] };
-        if (gesture.placeCenter) center = point;
+        gesture = { id: event.pointerId, tool: canvasTool, points: [point] };
+        if (gesture.tool !== "draw") centers[gesture.tool] = point;
         if (event.isTrusted) canvas.setPointerCapture(event.pointerId);
         refresh();
     });
     canvas.addEventListener("pointermove", (event) => {
         if (gesture?.id !== event.pointerId) return;
         const point = photoEditorPoint(canvas, event);
-        if (gesture.placeCenter) center = point;
+        if (gesture.tool !== "draw") centers[gesture.tool] = point;
         else {
             const previous = gesture.points.at(-1);
             if (Math.hypot(point.x - previous.x, point.y - previous.y) < .003) return;
@@ -2840,7 +2935,7 @@ function createHypnoPhotoControls(settings, canvas, update) {
     canvas.addEventListener("pointerup", (event) => {
         if (gesture?.id !== event.pointerId) return;
         const end = photoEditorPoint(canvas, event);
-        if (gesture.placeCenter) center = end;
+        if (gesture.tool !== "draw") centers[gesture.tool] = end;
         else {
             const region = createPhotoEditorSpiralRegion([...gesture.points, end]);
             if (region) regions.push(region);
@@ -2856,7 +2951,8 @@ function createHypnoPhotoControls(settings, canvas, update) {
     canvas.addEventListener("pointercancel", cancelGesture);
     canvas.addEventListener("lostpointercapture", cancelGesture);
     canvas.addEventListener("keydown", (event) => {
-        if (canvasTool !== "center" || settings.disabled) return;
+        const center = centers[canvasTool];
+        if (!center || settings.disabled) return;
         const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
         if (!direction) return;
         event.preventDefault();
@@ -2868,26 +2964,38 @@ function createHypnoPhotoControls(settings, canvas, update) {
 
     return {
         initialize: refresh,
+        setFocusTools(target) {
+            if (target && canvasTool !== "draw") canvasTool = null;
+            (target || tools).prepend(draw, undo);
+            refresh();
+        },
         loading: () => loading,
         close: () => { version++; },
-        speed: () => Number(speed.value) / 100,
-        loopDuration(backgroundDuration) {
-            const duration = backgroundDuration || overlay?.duration;
-            const procedural = pattern.value !== "none" || regions.length || motion.value !== "none";
-            if (!duration) return 6000;
-            return procedural ? duration * Math.max(1, Math.ceil(6000 / duration)) : duration;
+        speed: speed.multiplier,
+        animationTiming(backgroundDuration) {
+            const mediaDuration = backgroundDuration || overlay?.duration;
+            const speeds = [
+                pattern.value !== "none" ? 100 : 0,
+                motion.value !== "none" ? Number(motionSpeed.input.value) : 0,
+                animateDraw.checked && regions.length ? Number(drawSpeed.input.value) : 0
+            ].filter(Boolean);
+            const cycle = mediaDuration ? mediaDuration * (speeds.length ? Math.ceil(6000 / mediaDuration) : 1) : 6000;
+            if (!mediaDuration && speeds.length === 1) return { cycle, duration: cycle * 100 / speeds[0] };
+            // Quarter-speed increments need at most four cycles to loop in sync.
+            const cycles = Math.max(1, ...speeds.map((value) => value % 100 === 0 ? 1 : value % 50 === 0 ? 2 : 4));
+            return { cycle, duration: cycle * cycles };
         },
         isDrawing: () => Boolean(gesture),
         hasEdit: () => Boolean(overlay || pattern.value !== "none" || regions.length || motion.value !== "none"),
         saveAnimated: () => format.value === "gif",
-        paint(context, phase, elapsed, showGuides) {
-            const { width, height } = context.canvas, radius = Math.hypot(width, height) / 2 + 1;
+        paint(context, progress, elapsed, showGuides) {
+            const phase = progress % 1;
+            const { width, height } = context.canvas;
+            const patternX = centers.pattern.x * width, patternY = centers.pattern.y * height;
             if (pattern.value !== "none") {
                 context.save();
                 context.globalAlpha = Number(patternOpacity.value) / 100;
-                if (pattern.value === "rings" || pattern.value === "diamonds") {
-                    paintPhotoEditorPulsingPattern(context, width / 2, height / 2, radius, phase, pattern.value);
-                } else paintPhotoEditorSpiralPattern(context, width / 2, height / 2, radius, phase, pattern.value);
+                paintPhotoEditorPattern(context, patternX, patternY, phase, pattern.value);
                 context.restore();
             }
             if (overlay) {
@@ -2898,11 +3006,34 @@ function createHypnoPhotoControls(settings, canvas, update) {
                 context.drawImage(photoEditorGifFrameAt(overlay, elapsed), (width - w) / 2, (height - h) / 2, w, h);
                 context.restore();
             }
-            for (const region of regions) paintPhotoEditorSpiralRegion(context, region, phase, Number(drawOpacity.value) / 100);
-            if (motion.value !== "none") paintPhotoEditorMotion(context, center, phase, Number(motionOpacity.value) / 100, motion.value);
-            if (showGuides && gesture && !gesture.placeCenter) paintPhotoEditorOutline(context, gesture.points);
+            const drawPhase = animateDraw.checked ? (progress * drawSpeed.multiplier()) % 1 : lastDrawPhase;
+            if (animateDraw.checked && context.canvas === canvas) lastDrawPhase = drawPhase;
+            for (const region of regions) paintPhotoEditorSpiralRegion(context, region, drawPhase, Number(drawOpacity.value) / 100);
+            if (motion.value !== "none") {
+                const motionPhase = (progress * motionSpeed.multiplier()) % 1;
+                paintPhotoEditorMotion(context, centers.motion, motionPhase, Number(motionOpacity.value) / 100, motion.value);
+            }
+            if (showGuides && canvasTool === "pattern") paintPhotoEditorCenterGuide(context, patternX, patternY);
+            if (showGuides && gesture?.tool === "draw") paintPhotoEditorOutline(context, gesture.points);
         }
     };
+}
+
+function paintPhotoEditorCenterGuide(context, x, y) {
+    const size = Math.max(5, Math.min(context.canvas.width, context.canvas.height) * .025);
+    context.save();
+    context.beginPath();
+    context.moveTo(x - size, y);
+    context.lineTo(x + size, y);
+    context.moveTo(x, y - size);
+    context.lineTo(x, y + size);
+    context.strokeStyle = "#000";
+    context.lineWidth = 4;
+    context.stroke();
+    context.strokeStyle = "#fff";
+    context.lineWidth = 2;
+    context.stroke();
+    context.restore();
 }
 
 function createPhotoEditorSpiralRegion(points) {
@@ -2949,39 +3080,77 @@ function paintPhotoEditorSpiralRegion(context, region, phase, opacity) {
     context.restore();
 }
 
+const PHOTO_EDITOR_SPIRALS = new Map([
+    ["spiral", { label: "Classic spiral", arms: 2, turns: 1.65 }],
+    ["pinwheel", { label: "Pinwheel spiral", arms: 4, turns: .7 }],
+    ["vortex", { label: "Vortex spiral", arms: 2, turns: 2.15, logarithmic: true }],
+    ["triple", { label: "Three-arm spiral", arms: 3, turns: 1.1 }],
+    ["reverse", { label: "Reverse spiral", arms: 2, turns: -1.65, reverse: true }]
+]);
+
+const PHOTO_EDITOR_WAVES = new Map([
+    ["rings", { label: "Pulsing rings", sides: 0, spacing: 11 }],
+    ["diamonds", { label: "Pulsing diamonds", fixationLabel: "Diamond waves", sides: 4, spacing: 8, angle: 0 }],
+    ["square-tunnel", { label: "Square tunnel", sides: 4, spacing: 9, angle: Math.PI / 4, traveling: true }],
+    ["triangle-tunnel", { label: "Triangle tunnel", sides: 3, spacing: 8, angle: -Math.PI / 2, traveling: true }],
+    ["hexagon-tunnel", { label: "Hexagon tunnel", sides: 6, spacing: 10, angle: 0, traveling: true }]
+]);
+
+function appendPhotoEditorPatterns(select, { fixation = false } = {}) {
+    for (const [label, patterns] of [["Spirals", PHOTO_EDITOR_SPIRALS], ["Geometric patterns", PHOTO_EDITOR_WAVES]]) {
+        const group = document.createElement("optgroup");
+        group.label = label;
+        for (const [id, pattern] of patterns) {
+            if (fixation && id === "rings") continue;
+            group.append(new Option((fixation && pattern.fixationLabel) || pattern.label, id));
+        }
+        select.appendChild(group);
+    }
+}
+
+function paintPhotoEditorPattern(context, x, y, phase, style) {
+    const radius = Math.hypot(context.canvas.width, context.canvas.height) / 2 + 1;
+    if (PHOTO_EDITOR_SPIRALS.has(style)) paintPhotoEditorSpiralPattern(context, x, y, radius, phase, style, 2);
+    else paintPhotoEditorWavePattern(context, x, y, radius, phase, PHOTO_EDITOR_WAVES.get(style));
+}
+
 const photoEditorSpiralPaths = new Map();
-function getPhotoEditorSpiralPaths(style) {
-    if (photoEditorSpiralPaths.has(style)) return photoEditorSpiralPaths.get(style);
-    const turn = Math.PI * 2, arms = style === "pinwheel" ? 4 : 2, half = Math.PI / arms;
-    const twist = (r) => turn * (style === "vortex" ? 2.15 * Math.log1p(7 * r) / Math.log(8) : r * (style === "pinwheel" ? .7 : 1.65));
+function getPhotoEditorSpiralPaths(style, extent) {
+    const key = `${style}:${extent}`;
+    if (photoEditorSpiralPaths.has(key)) return photoEditorSpiralPaths.get(key);
+    const { arms, turns, logarithmic, reverse } = PHOTO_EDITOR_SPIRALS.get(style);
+    const turn = Math.PI * 2, half = Math.PI / arms;
+    const twist = (r) => turn * turns * (logarithmic ? Math.log1p(7 * r) / Math.log(8) : r);
+    const steps = 128 * extent;
     const white = new Path2D(), black = new Path2D();
     for (let arm = 0; arm < arms; arm++) {
         const angle = turn * arm / arms;
         white.moveTo(0, 0);
-        for (let step = 1; step <= 128; step++) {
-            const r = step / 128, edge = angle + twist(r);
+        for (let step = 1; step <= steps; step++) {
+            const r = step / steps, edge = angle + twist(r * extent);
             white.lineTo(Math.cos(edge) * r, Math.sin(edge) * r);
         }
-        white.arc(0, 0, 1, angle + twist(1), angle + twist(1) + half);
-        for (let step = 127; step >= 0; step--) {
-            const r = step / 128, edge = angle + twist(r) + half;
+        const outerAngle = angle + twist(extent);
+        white.arc(0, 0, 1, outerAngle, outerAngle + half);
+        for (let step = steps - 1; step >= 0; step--) {
+            const r = step / steps, edge = angle + twist(r * extent) + half;
             white.lineTo(Math.cos(edge) * r, Math.sin(edge) * r);
         }
         white.closePath();
     }
     black.arc(0, 0, 1, 0, turn);
     black.addPath(white);
-    const paths = { white, black, arms };
-    photoEditorSpiralPaths.set(style, paths);
+    const paths = { white, black, rotation: turn / arms * (reverse ? -1 : 1) };
+    photoEditorSpiralPaths.set(key, paths);
     return paths;
 }
 
-function paintPhotoEditorSpiralPattern(context, x, y, radius, phase, style) {
-    const { white, black, arms } = getPhotoEditorSpiralPaths(style);
+function paintPhotoEditorSpiralPattern(context, x, y, radius, phase, style, extent = 1) {
+    const { white, black, rotation } = getPhotoEditorSpiralPaths(style, extent);
     context.save();
     context.translate(x, y);
-    context.scale(radius, radius);
-    context.rotate(phase * Math.PI * 2 / arms);
+    context.scale(radius * extent, radius * extent);
+    context.rotate(phase * rotation);
     context.fillStyle = "#000";
     context.fill(black, "evenodd");
     context.fillStyle = "#fff";
@@ -2989,24 +3158,35 @@ function paintPhotoEditorSpiralPattern(context, x, y, radius, phase, style) {
     context.restore();
 }
 
-function paintPhotoEditorPulsingPattern(context, x, y, radius, phase, style) {
-    const pulse = 1 + .13 * Math.sin(phase * Math.PI * 2);
-    const unit = radius * pulse / (style === "diamonds" ? 8 : 11);
+function paintPhotoEditorWavePattern(context, x, y, radius, phase, { sides, spacing, angle, traveling }) {
+    const turn = Math.PI * 2, pulse = traveling ? 1 : 1 + .13 * Math.sin(phase * turn);
+    const unit = radius * pulse / spacing;
+    const { width, height } = context.canvas;
+    const farX = Math.max(x, width - x), farY = Math.max(y, height - y);
+    const reach = Math.hypot(farX, farY) / (sides ? Math.cos(Math.PI / sides) : 1);
     const white = new Path2D(), black = new Path2D();
     const addContour = (size) => {
-        white.moveTo(x + size, y);
-        if (style === "diamonds") {
-            white.lineTo(x, y + size);
-            white.lineTo(x - size, y);
-            white.lineTo(x, y - size);
-        } else white.arc(x, y, size, 0, Math.PI * 2);
+        if (!sides) {
+            white.moveTo(x + size, y);
+            white.arc(x, y, size, 0, turn);
+        } else {
+            white.moveTo(x + Math.cos(angle) * size, y + Math.sin(angle) * size);
+            for (let vertex = 1; vertex < sides; vertex++) {
+                const direction = angle + vertex * turn / sides;
+                white.lineTo(x + Math.cos(direction) * size, y + Math.sin(direction) * size);
+            }
+        }
         white.closePath();
     };
-    for (let band = 0; band < 8; band++) {
-        addContour((band * 2 + 1) * unit);
-        if (band) addContour(band * 2 * unit);
+    const offset = traveling ? phase * 2 : 0;
+    const bandCount = Math.ceil(reach / (2 * unit)) + 1;
+    for (let band = traveling ? -1 : 0; band < bandCount; band++) {
+        const inner = band * 2 + offset;
+        if (inner + 1 <= 0) continue;
+        addContour((inner + 1) * unit);
+        if (inner > 0) addContour(inner * unit);
     }
-    black.rect(x - radius * 3, y - radius * 3, radius * 6, radius * 6);
+    black.rect(0, 0, width, height);
     black.addPath(white);
     context.fillStyle = "#000";
     context.fill(black, "evenodd");
@@ -3025,7 +3205,11 @@ function paintPhotoEditorMotion(context, center, phase, opacity, style) {
     context.globalAlpha = opacity * (strobe ? beat : 1);
     context.strokeStyle = "#140b24";
     context.fillStyle = "#140b24";
-    if (style === "stripes") {
+    if (PHOTO_EDITOR_SPIRALS.has(style) || PHOTO_EDITOR_WAVES.has(style)) {
+        context.translate(-x, -y);
+        paintPhotoEditorPattern(context, x, y, phase, style);
+        context.translate(x, y);
+    } else if (style === "stripes") {
         const pulse = .38 + .18 * Math.sin(phase * turn);
         context.rotate(Math.PI / 4);
         for (let offset = -reach; offset < reach; offset += spacing) {
@@ -12061,6 +12245,855 @@ function renderFocusSession() {
     els.messages.appendChild(page);
 }
 
+const ROULETTE_CARD_TYPES = new Map([
+    ["task", "Text or tasks"],
+    ["channel", "Channel"],
+    ["bpm", "BPM"],
+    ["duration", "Duration"],
+    ["audio", "Audio"],
+    ["hypno", "Hypno"]
+]);
+const ROULETTE_NUMBER_LIMITS = { bpm: [20, 300], duration: [1, 7200] };
+
+function isRouletteCardChannel(channel) {
+    return normalizeChannelName(channel?.name || "") === "roulettes";
+}
+
+function getRouletteCard(message) {
+    const card = message?.rouletteCard;
+    if (card?.version !== 1 || !Array.isArray(card.categories)) return null;
+    if (!card.categories.every((category) => category?.id && ROULETTE_CARD_TYPES.has(category.type)
+        && Array.isArray(category.entries) && category.entries.every((entry) => entry && typeof entry === "object"))) return null;
+    return card;
+}
+
+function rouletteCardChannels(serverId) {
+    const server = state.structure.servers.find(({ id }) => id === serverId);
+    return server?.categories.filter((category) => !category.hidden)
+        .flatMap((category) => category.channels.filter((channel) => !channel.hidden && !isGalleryChannel(channel) && !isRouletteCardChannel(channel))) || [];
+}
+
+function createRouletteCardEntry(type) {
+    switch (type) {
+        case "channel": return { channelId: "*" };
+        case "bpm": return { min: 80, max: 120 };
+        case "duration": return { min: 10, max: 30 };
+        case "audio": return { trackId: "", name: "", start: "", end: "" };
+        case "hypno": return { pattern: "spiral" };
+        default: return { text: "" };
+    }
+}
+
+function rouletteClipTime(value) {
+    const text = String(value ?? "").trim();
+    if (!text) return null;
+    if (/^\d+(?:\.\d+)?$/.test(text)) return Number(text);
+    if (!/^\d+(?::[0-5]?\d){1,2}(?:\.\d+)?$/.test(text)) return NaN;
+    return text.split(":").reduce((seconds, segment) => seconds * 60 + Number(segment), 0);
+}
+
+function rouletteCardCategoryTitle(category) {
+    return String(category.title || "").trim() || ROULETTE_CARD_TYPES.get(category.type);
+}
+
+function rouletteCardEntryText(type, entry) {
+    switch (type) {
+        case "channel": {
+            const channel = getChannelById(entry.channelId);
+            if (entry.channelId === "*") return "Random channel";
+            return channel ? `#${channel.name}` : "Unavailable channel";
+        }
+        case "bpm":
+        case "duration": {
+            if (!Number.isInteger(entry.min) || !Number.isInteger(entry.max)) return "Set a range";
+            const range = entry.min === entry.max ? String(entry.min) : `${entry.min}–${entry.max}`;
+            return `${range} ${type === "bpm" ? "BPM" : "sec"}`;
+        }
+        case "audio": {
+            const time = entry.start || entry.end ? ` · ${entry.start || "0"}–${entry.end || "end"}` : "";
+            return `${entry.name || "Choose an audio track"}${time}`;
+        }
+        case "hypno": return entry.ref ? entry.name || "Saved Hypno photo"
+            : PHOTO_EDITOR_SPIRALS.get(entry.pattern)?.label || PHOTO_EDITOR_WAVES.get(entry.pattern)?.label || "Choose a Hypno pattern";
+        default: return String(entry.text || "").trim();
+    }
+}
+
+function rouletteEntryError(type, entry) {
+    if (type === "task" && !String(entry.text || "").trim()) return "Enter an option on each line.";
+    if (type === "channel" && !entry.channelId) return "Choose a channel.";
+    if (type === "bpm" || type === "duration") {
+        const [min, max] = ROULETTE_NUMBER_LIMITS[type];
+        if (!Number.isInteger(entry.min) || !Number.isInteger(entry.max) || entry.min < min || entry.max > max)
+            return `Use whole numbers from ${min} to ${max}.`;
+        if (entry.min > entry.max) return "The first number must be less than or equal to the second.";
+    }
+    if (type === "audio") {
+        if (!entry.trackId) return "Choose or import a track.";
+        const start = rouletteClipTime(entry.start), end = rouletteClipTime(entry.end);
+        if ((start !== null && !Number.isFinite(start)) || (end !== null && !Number.isFinite(end)))
+            return "Enter times in seconds or m:ss.";
+        if (end !== null && end <= (start || 0)) return "Stop time must be after start time.";
+    }
+    if (type === "hypno" && !entry.ref && !PHOTO_EDITOR_SPIRALS.has(entry.pattern) && !PHOTO_EDITOR_WAVES.has(entry.pattern))
+        return "Choose a pattern or saved Hypno photo.";
+    return "";
+}
+
+function rollRouletteCardDice(card) {
+    return card.categories.map((category) => {
+        const index = rouletteRandomInteger(0, category.entries.length - 1);
+        const entry = category.entries[index];
+        const result = { category, index, entry, detail: "", issue: "" };
+        if (category.type === "bpm" || category.type === "duration") {
+            result.value = rouletteRandomInteger(entry.min, entry.max);
+            result.detail = category.type === "bpm" ? `${result.value} BPM` : formatRouletteSeconds(result.value);
+        }
+        return result;
+    });
+}
+
+async function pickRouletteCardChannelPhoto(serverId, channelId) {
+    const channels = rouletteCardChannels(serverId);
+    const options = channelId === "*" ? shuffledCopy(channels) : channels.filter(({ id }) => id === channelId);
+    for (const channel of options) {
+        const cached = state.messagesByChannel.get(channel.id), count = state.channelMessageCounts.get(channel.id);
+        const messages = cached && (count == null || cached.length >= count) ? cached : await getChannelMessages(channel.id);
+        let image = null, eligible = 0;
+        for (const message of messages) {
+            if (message.rouletteCard) continue;
+            for (const attachment of message.attachments || []) {
+                if (!attachment.type?.startsWith("image/") || !shouldShowAttachment(attachment)
+                    || attachment.kind === "roulette-card" || isSavedBracketPhoto(attachment, channel)) continue;
+                if (rouletteRandomInteger(1, ++eligible) === 1) image = attachment;
+            }
+        }
+        if (image) return { image, channel };
+    }
+    return null;
+}
+
+async function resolveRouletteCardResult(result, serverId) {
+    const { category, entry } = result;
+    try {
+        if (category.type === "channel") {
+            const selected = await pickRouletteCardChannelPhoto(serverId, entry.channelId);
+            if (selected) {
+                result.image = selected.image;
+                result.detail = `#${selected.channel.name}`;
+            } else result.issue = "That channel has no available photo. The card photo will be used.";
+        } else if (category.type === "hypno" && entry.ref) {
+            const location = await getMessageLocation(entry.ref.messageId, entry.ref.channelId);
+            result.image = location?.message.attachments?.find(({ id, type }) => id === entry.ref.attachmentId && type?.startsWith("image/"));
+            if (!result.image || !shouldShowAttachment(result.image)) {
+                result.image = null;
+                result.issue = "The saved Hypno image is unavailable.";
+            }
+        } else if (category.type === "audio") {
+            result.track = await getLocalAudioTrack(entry.trackId);
+            if (!result.track?.blob) result.issue = "The selected audio track is unavailable.";
+        }
+    } catch (error) {
+        result.issue = error.message || "This entry could not be loaded.";
+    }
+}
+
+function createRouletteCardSurface() {
+    const surface = document.createElement("div"), image = document.createElement("img"), panels = document.createElement("div");
+    surface.className = "rouletteCardSurface";
+    image.alt = "";
+    image.className = "rouletteCardCover";
+    panels.className = "rouletteCardPanels";
+    surface.append(image, panels);
+    return { surface, image, panels };
+}
+
+function renderRouletteCardPanels(panels, card, results = []) {
+    panels.replaceChildren();
+    const selected = new Map(results.map((result) => [result.category.id, result]));
+    for (const category of card.categories) {
+        const panel = document.createElement("section"), title = document.createElement("strong"), list = document.createElement("ol");
+        panel.className = "rouletteCardPanel";
+        const winner = selected.get(category.id);
+        title.textContent = rouletteCardCategoryTitle(category);
+        panel.setAttribute("aria-label", title.textContent);
+        category.entries.forEach((entry, index) => {
+            const label = rouletteCardEntryText(category.type, entry);
+            if (!label) return;
+            const item = document.createElement("li");
+            item.textContent = label;
+            if (winner?.index === index) {
+                item.className = "isRolled";
+                item.setAttribute("aria-current", "true");
+                if (winner.detail) {
+                    item.textContent = winner.detail;
+                    item.title = label;
+                }
+            }
+            list.appendChild(item);
+        });
+        panel.append(title, list);
+        panels.appendChild(panel);
+    }
+}
+
+function renderSavedRouletteCard(message, channelId, card) {
+    const wrapper = document.createElement("div"), actions = document.createElement("div");
+    wrapper.className = "rouletteCardNote";
+    actions.className = "photoEditorActions";
+    const board = createRouletteCardSurface();
+    const cover = message.attachments?.[0];
+    if (cover && shouldShowAttachment(cover)) setRenderedImageSource(board.image, cover);
+    renderRouletteCardPanels(board.panels, card);
+    const play = photoEditorButton("Play roulette", () => openRouletteCardEditor({ message, channelId, editing: false }));
+    play.className = "adventurePrimary";
+    actions.append(play, photoEditorButton("Edit card", () => openRouletteCardEditor({ message, channelId })));
+    wrapper.append(board.surface, actions);
+    return wrapper;
+}
+
+function setRouletteCardImage(image, attachment) {
+    const url = attachment?.blob ? URL.createObjectURL(attachment.blob) : "";
+    const source = url || attachment?.dataUrl;
+    if (source) image.src = source;
+    else image.removeAttribute("src");
+    image.hidden = !source;
+    return () => { if (url) URL.revokeObjectURL(url); };
+}
+
+async function saveRouletteCard(serverId, cover, card, channelId, messageId) {
+    const current = messageId ? await getChannelMessage(channelId, messageId) : null;
+    if (messageId && !current) throw new Error("This card was removed or moved. Reopen it from the channel.");
+    const oldCover = current?.attachments?.[0];
+    const reusableCover = oldCover?.id && oldCover.id === cover.id ? oldCover : null;
+    if (!reusableCover && cover.blob && !(await hasSpaceForLocalFiles([cover.blob]))) return null;
+    const channel = current ? getChannelById(channelId) : await getPhotoOutputChannel(serverId, "roulettes");
+    if (!channel) throw new Error("The card’s channel is unavailable.");
+    const attachment = reusableCover || {
+        id: crypto.randomUUID(), kind: "roulette-card", name: cover.name || "Roulette cover", type: cover.type,
+        size: cover.size, blob: cover.blob, dataUrl: cover.dataUrl
+    };
+    const text = String(card.title || "").trim() || "Roulette card";
+    const message = current ? { ...current, text, tags: extractTags(text), attachments: [attachment] } : createMessage(text, [attachment]);
+    message.rouletteCard = structuredClone({ ...card, title: text });
+    await saveChannelMessage(channel.id, message);
+    const cached = state.messagesByChannel.get(channel.id);
+    if (cached && current) state.messagesByChannel.set(channel.id, cached.map((item) => item.id === message.id ? message : item));
+    else if (cached) cached.push(message);
+    if (!current && state.channelMessageCounts.has(channel.id)) state.channelMessageCounts.set(channel.id, state.channelMessageCounts.get(channel.id) + 1);
+    const relocated = state.relocatedMessages.get(message.id);
+    if (relocated?.channelId === channel.id) state.relocatedMessages.set(message.id, { channelId: channel.id, message });
+    if (state.activeView.type === "channel" && state.activeChannelId === channel.id) renderMessages();
+    refreshStorageEstimate();
+    return { message, channel };
+}
+
+function openRouletteCardEditor({ message = null, channelId = null, photo = null, editing = true } = {}) {
+    if (!state.ready || !state.isUnlocked || document.querySelector(".rouletteCardEditor[open]")) return;
+    const serverId = getChannelServer(channelId)?.id || getActiveServer()?.id;
+    if (!serverId) return;
+    const saved = getRouletteCard(message);
+    const card = saved ? structuredClone(saved) : { version: 1, title: "", categories: [] };
+    let cover = photo || message?.attachments?.[0] || null, messageId = message?.id || null;
+    let destination = null;
+    const channels = rouletteCardChannels(serverId);
+    let pickerChannelId = [channelId, getActiveChannel()?.id].find((id) => channels.some((channel) => channel.id === id));
+    let busy = "", results = [], releaseCover = () => {};
+    let tracksRequest = null;
+
+    const dialog = document.createElement("dialog"), header = document.createElement("header"), heading = document.createElement("h2");
+    const body = document.createElement("div"), builder = document.createElement("section"), footer = document.createElement("footer");
+    const status = document.createElement("p"), categories = document.createElement("div"), choices = document.createElement("div");
+    const board = createRouletteCardSurface(), preview = document.createElement("div");
+    board.panels.setAttribute("aria-live", "polite");
+    dialog.className = "photoCopyEditor rouletteCardEditor";
+    const close = photoEditorButton("Close", () => dialog.close());
+    const back = photoEditorButton("Back to editor", () => {
+        results = [];
+        status.textContent = "";
+        update();
+        roll.focus({ preventScroll: true });
+    });
+    header.append(heading, back, close);
+    status.setAttribute("role", "status");
+    body.className = "rouletteCardEditorBody";
+    builder.className = "rouletteCardBuilder";
+    preview.className = "rouletteCardPreview";
+    categories.className = "rouletteCardCategories";
+    choices.className = "rouletteCardChoices";
+    choices.setAttribute("role", "group");
+    choices.setAttribute("aria-label", "Add a category");
+
+    const coverActions = document.createElement("div");
+    const chooseCover = photoEditorButton("Choose workspace photo", () => {
+        openPhotoEditorWorkspacePicker(serverId, pickerChannelId, (attachment, selectedChannel) => {
+            if (!dialog.open) return;
+            pickerChannelId = selectedChannel;
+            setCover(attachment);
+        });
+    });
+    const coverInput = photoEditorInput("file", "", { accept: "image/*" });
+    coverInput.hidden = true;
+    coverInput.addEventListener("change", () => {
+        const file = coverInput.files[0];
+        coverInput.value = "";
+        if (!file) return;
+        if (!file.type.startsWith("image/") || file.size > MAX_LOCAL_IMAGE_BYTES) {
+            status.textContent = "Choose a photo or GIF under 25 MB.";
+            return;
+        }
+        setCover(fileToAttachment(file));
+    });
+    coverActions.className = "rouletteCardPhotoActions";
+    coverActions.append(chooseCover, photoEditorButton("From device", () => coverInput.click()), coverInput);
+    preview.append(board.surface, coverActions);
+    body.append(preview);
+
+    const title = photoEditorField(builder, "Card name", photoEditorInput("text", card.title, { placeholder: "Optional", maxLength: 100 }));
+    title.addEventListener("input", () => { card.title = title.value; changeCard(); });
+    const addHeading = document.createElement("strong");
+    addHeading.textContent = "Add a category";
+    const hint = document.createElement("p");
+    hint.textContent = "Each roll picks one option per category.";
+    builder.append(addHeading, choices, hint, categories);
+    if (editing) body.append(builder);
+
+    const roll = photoEditorButton("Roll dice", rollCard);
+    const start = photoEditorButton("Start round", () => openRouletteCardRound(cover, results));
+    start.className = "roulettePrimary";
+    const save = photoEditorButton("Save to #roulettes", saveCard);
+    const openSaved = photoEditorButton("Open #roulettes", () => {
+        dialog.close();
+        void openView("channel", destination.id);
+    });
+    const actions = document.createElement("div");
+    actions.className = "rouletteCardActions";
+    if (editing) actions.append(save, openSaved);
+    actions.append(roll, start);
+    footer.append(status, actions);
+    dialog.append(header, body, footer);
+
+    function update() {
+        const rolled = results.length > 0;
+        const building = editing && !rolled;
+        heading.textContent = building ? (messageId ? "Edit roulette card" : "New roulette card") : String(card.title || "").trim() || "Roulette card";
+        dialog.setAttribute("aria-label", heading.textContent);
+        dialog.classList.toggle("isPlayingCard", !building);
+        builder.hidden = !building;
+        builder.inert = Boolean(busy);
+        back.hidden = !editing || !rolled;
+        back.disabled = Boolean(busy);
+        close.disabled = busy === "Saving";
+        coverActions.hidden = !building;
+        coverActions.inert = Boolean(busy);
+        preview.classList.toggle("needsPhoto", !cover);
+        board.surface.hidden = !cover;
+        chooseCover.textContent = cover ? "Change photo" : "Choose workspace photo";
+
+        roll.textContent = rolled ? "Roll again" : "Roll dice";
+        roll.classList.toggle("roulettePrimary", !rolled);
+        roll.disabled = Boolean(busy) || !cover || !card.categories.length;
+        start.hidden = !rolled;
+        start.disabled = Boolean(busy);
+        save.textContent = messageId ? "Save changes" : "Save to #roulettes";
+        save.disabled = roll.disabled;
+        save.hidden = Boolean(destination);
+        openSaved.hidden = !destination;
+        openSaved.disabled = Boolean(busy);
+        renderRouletteCardPanels(board.panels, card, results);
+    }
+
+    function changeCard() {
+        destination = null;
+        status.textContent = "";
+        update();
+    }
+
+    function setCover(attachment) {
+        cover = attachment;
+        releaseCover();
+        releaseCover = setRouletteCardImage(board.image, cover);
+        changeCard();
+    }
+
+    function renderChoices() {
+        choices.replaceChildren();
+        for (const [type, label] of ROULETTE_CARD_TYPES) {
+            if (type !== "task" && card.categories.some((category) => category.type === type)) continue;
+            const button = photoEditorButton(label, () => {
+                const category = {
+                    id: crypto.randomUUID(), type, title: label,
+                    entries: type === "task" ? [] : [createRouletteCardEntry(type)]
+                };
+                card.categories.push(category);
+                const details = renderCategory(category);
+                details.open = true;
+                renderChoices();
+                changeCard();
+                const input = details.querySelector("textarea, select, input[type=number]");
+                input?.focus({ preventScroll: true });
+                details.scrollIntoView({ block: "nearest" });
+            });
+            choices.appendChild(button);
+        }
+    }
+
+    function renderCategory(category) {
+        const details = document.createElement("details"), summary = document.createElement("summary"), fields = document.createElement("div");
+        details.className = "rouletteCardCategory";
+        details.name = "roulette-card-categories";
+        summary.textContent = rouletteCardCategoryTitle(category);
+        fields.className = "rouletteCardCategoryFields";
+        const headingInput = photoEditorField(fields, "Category name",
+            photoEditorInput("text", category.title, { placeholder: ROULETTE_CARD_TYPES.get(category.type), maxLength: 60 }));
+        headingInput.addEventListener("input", () => {
+            category.title = headingInput.value;
+            summary.textContent = rouletteCardCategoryTitle(category);
+            changeCard();
+        });
+        if (category.type === "task") renderTasks(category, fields);
+        else {
+            const entries = document.createElement("div");
+            entries.className = "rouletteCardOptions";
+            fields.appendChild(entries);
+            category.entries.forEach((entry) => renderEntry(category, entry, entries));
+            const addOption = photoEditorButton("Add option", () => {
+                const entry = createRouletteCardEntry(category.type);
+                category.entries.push(entry);
+                renderEntry(category, entry, entries);
+                changeCard();
+                const option = entries.lastElementChild;
+                option.querySelector("input, select")?.focus({ preventScroll: true });
+                option.scrollIntoView({ block: "nearest" });
+            });
+            fields.appendChild(addOption);
+        }
+        const remove = photoEditorButton("Remove category", () => {
+            card.categories.splice(card.categories.indexOf(category), 1);
+            details.remove();
+            renderChoices();
+            changeCard();
+        });
+        remove.className = "rouletteCardRemoveCategory";
+        fields.appendChild(remove);
+        details.append(summary, fields);
+        categories.appendChild(details);
+        return details;
+    }
+
+    function renderTasks(category, fields) {
+        const input = photoEditorField(fields, "One entry per line", document.createElement("textarea"));
+        input.rows = 3;
+        input.placeholder = "Write a task or anything you want to roll";
+        input.value = category.entries.map(({ text }) => text).join("\n");
+        input.addEventListener("input", () => {
+            category.entries = input.value.split("\n").map((text) => text.trim()).filter(Boolean).map((text) => ({ text }));
+            changeCard();
+        });
+    }
+
+    function renderEntry(category, entry, fields) {
+        const box = document.createElement("div");
+        box.className = "rouletteCardEntry";
+        const remove = photoEditorButton("×", () => {
+            category.entries.splice(category.entries.indexOf(entry), 1);
+            box.remove();
+            changeCard();
+        });
+        remove.className = "rouletteRemoveOption";
+        remove.title = "Remove option";
+        remove.setAttribute("aria-label", remove.title);
+        if (category.type === "channel") {
+            const select = photoEditorField(box, "Channel", document.createElement("select"));
+            select.add(new Option("Random channel", "*"));
+            for (const channel of channels) select.add(new Option(`#${channel.name}`, channel.id));
+            if (entry.channelId && ![...select.options].some(({ value }) => value === entry.channelId))
+                select.add(new Option("Unavailable channel", entry.channelId));
+            select.value = entry.channelId;
+            select.addEventListener("change", () => { entry.channelId = select.value; changeCard(); });
+        } else if (category.type === "bpm" || category.type === "duration") {
+            const [min, max] = ROULETTE_NUMBER_LIMITS[category.type];
+            const pair = document.createElement("div");
+            pair.className = "rouletteCardPair";
+            for (const [key, label] of [["min", "From"], ["max", "To"]]) {
+                const unit = category.type === "bpm" ? "BPM" : "seconds";
+                const input = photoEditorField(pair, `${label} (${unit})`, photoEditorInput("number", entry[key], { min, max, step: 1 }));
+                input.addEventListener("input", () => { entry[key] = input.valueAsNumber; changeCard(); });
+            }
+            box.appendChild(pair);
+        } else if (category.type === "audio") renderAudioEntry(entry, box);
+        else renderHypnoEntry(entry, box);
+        box.appendChild(remove);
+        fields.appendChild(box);
+    }
+
+    function renderAudioEntry(entry, box) {
+        const select = photoEditorField(box, "Track", document.createElement("select"));
+        select.className = "rouletteTrack";
+        select.add(new Option("Loading audio tracks…", ""));
+        tracksRequest ||= loadTracks();
+        tracksRequest.then((tracks) => {
+            if (!select.isConnected) return;
+            select.replaceChildren(new Option("Choose a track", ""));
+            for (const track of tracks) select.add(new Option(audioTrackOptionLabel(track), track.id));
+            if (entry.trackId && !tracks.some(({ id }) => id === entry.trackId))
+                select.add(new Option(entry.name || "Unavailable track", entry.trackId));
+            select.value = entry.trackId;
+            select.addEventListener("change", () => {
+                entry.trackId = select.value;
+                entry.name = tracks.find(({ id }) => id === entry.trackId)?.name || "";
+                changeCard();
+            });
+        });
+        const pair = document.createElement("div");
+        pair.className = "rouletteCardPair";
+        for (const [key, label, placeholder] of [["start", "Start", "0:00"], ["end", "Stop", "End of track"]]) {
+            const input = photoEditorField(pair, label, photoEditorInput("text", entry[key] || "", { placeholder, maxLength: 12 }));
+            input.title = "Enter seconds or m:ss";
+            input.addEventListener("input", () => { entry[key] = input.value.trim(); changeCard(); });
+        }
+        const importTrack = document.createElement("details"), label = document.createElement("summary");
+        label.textContent = "Import audio";
+        importTrack.appendChild(label);
+        const upload = photoEditorField(importTrack, "Audio file", photoEditorInput("file", "", { accept: "audio/*,.m4a" }));
+        upload.addEventListener("change", async () => {
+            const file = upload.files[0];
+            if (!file || busy) return;
+            busy = "Importing";
+            status.textContent = "Importing audio…";
+            update();
+            try {
+                const track = await importLocalAudioFile(file);
+                entry.trackId = track.id;
+                entry.name = track.name;
+                const tracks = await tracksRequest;
+                if (!tracks.some(({ id }) => id === track.id)) {
+                    tracks.push({ id: track.id, name: track.name });
+                    for (const input of categories.querySelectorAll(".rouletteTrack")) input.add(new Option(track.name, track.id));
+                }
+                select.value = track.id;
+                importTrack.open = false;
+                destination = null;
+                status.textContent = "Audio added locally.";
+            } catch (error) {
+                status.textContent = error.message || "Could not import this audio.";
+            } finally {
+                busy = "";
+                if (dialog.open) update();
+            }
+        });
+        box.append(pair, importTrack);
+    }
+
+    function renderHypnoEntry(entry, box) {
+        const select = photoEditorField(box, "Pattern", document.createElement("select"));
+        appendPhotoEditorPatterns(select);
+        if (entry.ref) select.add(new Option(entry.name || "Saved Hypno photo", "saved"));
+        select.value = entry.ref ? "saved" : entry.pattern;
+        select.addEventListener("change", () => {
+            if (select.value === "saved") return;
+            delete entry.ref;
+            delete entry.name;
+            entry.pattern = select.value;
+            select.querySelector('option[value="saved"]')?.remove();
+            changeCard();
+        });
+        box.append(photoEditorButton("Choose from #hypno", () => {
+            const channelIds = channels.filter(({ name }) => normalizeChannelName(name) === "hypno").map(({ id }) => id);
+            if (!channelIds.length) { status.textContent = "Save a photo or GIF from Hypno first."; return; }
+            openPhotoEditorWorkspacePicker(serverId, channelIds[0], (attachment, id, ref) => {
+                if (!dialog.open) return;
+                entry.ref = ref;
+                entry.name = attachment.note || attachment.name;
+                select.querySelector('option[value="saved"]')?.remove();
+                select.add(new Option(entry.name || "Saved Hypno photo", "saved", true, true));
+                changeCard();
+            }, { channelIds });
+        }));
+    }
+
+    async function loadTracks() {
+        const tracks = [];
+        try {
+            const local = await listLocalAudioTracks();
+            tracks.push(...local.filter(({ id }) => !audioTrackIsHidden(id)));
+            if (await loadRememberedAudioKey()) {
+                try { await loadBundledAudioNames(); }
+                catch (error) { console.warn("Could not load recording names:", error); }
+                tracks.push(...bundledAudioTracks.filter(({ id }) => !audioTrackIsHidden(id))
+                    .map((track) => ({ ...track, name: bundledAudioDisplayName(track) })));
+            }
+        } catch (error) {
+            status.textContent = error.message || "Could not load audio tracks.";
+        }
+        return tracks;
+    }
+
+    function readyForAction() {
+        if (busy || !cover || !card.categories.length) return false;
+        for (const [index, category] of card.categories.entries()) {
+            const errors = category.entries.map((entry) => rouletteEntryError(category.type, entry));
+            const invalid = errors.findIndex(Boolean);
+            if (errors.length && invalid < 0) continue;
+            const problem = errors[invalid] || "Add at least one option.";
+            status.textContent = `${rouletteCardCategoryTitle(category)} · ${problem}`;
+            const details = categories.children[index];
+            if (details) {
+                details.open = true;
+                const row = details.querySelectorAll(".rouletteCardEntry")[invalid] || details;
+                const entry = category.entries[invalid];
+                const needsTime = category.type === "audio" && entry?.trackId;
+                const input = needsTime ? row.querySelector(".rouletteCardPair input")
+                    : row.querySelector("input:invalid") || row.querySelector("textarea, select, input[type=number]");
+                input?.focus({ preventScroll: true });
+                const target = details.offsetHeight <= body.clientHeight ? details : row;
+                target.scrollIntoView({ block: "nearest" });
+            }
+            return false;
+        }
+        return true;
+    }
+
+    async function rollCard() {
+        if (!readyForAction()) return;
+        busy = "Rolling";
+        results = rollRouletteCardDice(card);
+        status.textContent = "Rolling dice…";
+        update();
+        body.scrollTop = 0;
+        await Promise.all(results.map((result) => resolveRouletteCardResult(result, serverId)));
+        if (!dialog.open) return;
+        busy = "";
+        status.textContent = results.map(({ issue }) => issue).filter(Boolean).join(" ");
+        update();
+        start.focus({ preventScroll: true });
+    }
+
+    async function saveCard() {
+        if (!readyForAction()) return;
+        busy = "Saving";
+        status.textContent = "Saving roulette card…";
+        update();
+        try {
+            const savedCard = await saveRouletteCard(serverId, cover, card, channelId, messageId);
+            if (!savedCard) { status.textContent = "The card could not be saved."; return; }
+            channelId = savedCard.channel.id;
+            messageId = savedCard.message.id;
+            destination = savedCard.channel;
+            cover = savedCard.message.attachments[0];
+            card.title = savedCard.message.rouletteCard.title;
+            title.value = card.title;
+            status.textContent = `Saved to #${destination.name}.`;
+        } catch (error) {
+            status.textContent = error.message || "Could not save this roulette card.";
+        } finally {
+            busy = "";
+            if (dialog.open) update();
+        }
+    }
+
+    dialog.addEventListener("cancel", (event) => {
+        if (busy === "Saving") event.preventDefault();
+        else if (editing && results.length) {
+            event.preventDefault();
+            back.click();
+        }
+    });
+    dialog.addEventListener("close", () => { releaseCover(); dialog.remove(); });
+    document.body.appendChild(dialog);
+    dialog.showModal();
+    if (editing) {
+        renderChoices();
+        card.categories.forEach(renderCategory);
+    }
+    releaseCover = setRouletteCardImage(board.image, cover);
+    update();
+}
+
+function openRouletteCardRound(cover, results) {
+    if (!state.isUnlocked || document.querySelector(".rouletteCardRound[open]")) return;
+    const byType = (type) => results.find(({ category }) => category.type === type);
+    const imageResult = byType("channel"), bpm = byType("bpm")?.value, duration = byType("duration")?.value;
+    const audio = byType("audio"), hypno = byType("hypno");
+    const dialog = document.createElement("dialog"), header = document.createElement("header"), stage = document.createElement("div");
+    const heading = document.createElement("h2"), visual = document.createElement("div"), picture = document.createElement("img");
+    const countdown = document.createElement("span"), controls = document.createElement("div"), tasks = document.createElement("ul");
+    const status = document.createElement("p");
+    dialog.className = "rouletteCardRound";
+    dialog.setAttribute("aria-label", "Roulette round");
+    heading.textContent = "Roulette round";
+    stage.className = "rouletteRoundStage";
+    visual.className = "rouletteRoundVisual";
+    controls.className = "rouletteRoundControls";
+    tasks.className = "rouletteRoundTasks";
+    status.setAttribute("role", "status");
+    const finish = photoEditorButton("End round", () => dialog.close());
+    header.append(heading, countdown, finish);
+    picture.alt = imageResult?.image?.name || cover?.name || "Roulette photo";
+    const fitPicture = () => {
+        if (picture.naturalHeight) visual.style.setProperty("--roulette-round-aspect", picture.naturalWidth / picture.naturalHeight);
+    };
+    picture.addEventListener("load", fitPicture, { once: true });
+    const releasePhoto = setRouletteCardImage(picture, imageResult?.image || cover);
+    visual.appendChild(picture);
+    stage.appendChild(visual);
+    for (const { category, entry } of results.filter(({ category }) => category.type === "task")) {
+        const task = document.createElement("li"), name = document.createElement("strong");
+        name.textContent = rouletteCardCategoryTitle(category);
+        task.append(name, document.createTextNode(` · ${entry.text}`));
+        tasks.appendChild(task);
+    }
+    if (tasks.childElementCount) controls.appendChild(tasks);
+    controls.appendChild(status);
+    dialog.append(header, stage, controls);
+    document.body.appendChild(dialog);
+
+    const notes = results.filter(({ issue }) => issue).map(({ issue }) => issue);
+    const showNote = (note) => {
+        if (note) notes.push(note);
+        status.textContent = notes.join(" ");
+    };
+    const timers = [], releases = [releasePhoto];
+    let frame = null, readyTimeout = null, audioCleanup = null, restoreBeat = false, beatReady = false;
+    let pictureReady = picture.complete, audioReady = !audio?.track?.blob, roundStarted = false;
+    let started = performance.now();
+    dialog.addEventListener("close", () => {
+        for (const timer of timers) clearInterval(timer);
+        clearTimeout(readyTimeout);
+        if (frame !== null) cancelAnimationFrame(frame);
+        audioCleanup?.();
+        for (const release of releases) release();
+        if (restoreBeat && state.isUnlocked) startMetronome();
+        dialog.remove();
+    }, { once: true });
+    dialog.showModal();
+    fitPicture();
+    showNote();
+
+    function beginRound() {
+        if (!dialog.open || roundStarted) return;
+        roundStarted = true;
+        clearTimeout(readyTimeout);
+        started = performance.now();
+        const ends = duration ? started + duration * 1000 : null;
+        const updateClock = () => {
+            const remaining = ends === null ? null : Math.max(0, Math.ceil((ends - performance.now()) / 1000));
+            const labels = [imageResult?.detail, bpm ? `${bpm} BPM` : "", remaining !== null ? formatTimer(remaining) : ""];
+            countdown.textContent = labels.filter(Boolean).join(" · ");
+            if (remaining === 0 && dialog.open) dialog.close();
+        };
+        updateClock();
+        if (ends !== null) timers.push(window.setInterval(updateClock, 150));
+        if (beatReady) {
+            restoreBeat = Boolean(metronomeTimer);
+            if (restoreBeat) stopMetronome();
+            playMetronomeClick();
+            timers.push(window.setInterval(playMetronomeClick, 60000 / bpm));
+        }
+    }
+
+    function startWhenReady() {
+        if (pictureReady && audioReady) beginRound();
+    }
+
+    countdown.textContent = [imageResult?.detail, bpm ? `${bpm} BPM` : ""].filter(Boolean).join(" · ");
+    readyTimeout = window.setTimeout(beginRound, 8000);
+    const onPictureReady = () => { pictureReady = true; startWhenReady(); };
+    picture.addEventListener("load", onPictureReady, { once: true });
+    picture.addEventListener("error", onPictureReady, { once: true });
+    if (bpm) {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (AudioContextClass) {
+            try {
+                metronomeContext ||= new AudioContextClass();
+                void metronomeContext.resume().catch(() => {});
+                beatReady = true;
+            } catch (error) { showNote(error.message || "Could not start the metronome."); }
+        } else showNote("The metronome is unavailable in this browser.");
+    }
+    if (audio?.track?.blob) {
+        audioCleanup = playRouletteRoundAudio(controls, audio, showNote, () => {
+            audioReady = true;
+            startWhenReady();
+        });
+    }
+    startWhenReady();
+
+    if (hypno?.image) {
+        const layer = document.createElement("img");
+        layer.alt = "";
+        layer.className = "rouletteRoundHypno";
+        releases.push(setRouletteCardImage(layer, hypno.image));
+        visual.appendChild(layer);
+    } else if (hypno?.entry.pattern && !hypno.entry.ref) {
+        const canvas = document.createElement("canvas");
+        canvas.className = "rouletteRoundHypno";
+        canvas.setAttribute("aria-hidden", "true");
+        visual.appendChild(canvas);
+        const context = canvas.getContext("2d");
+        const animate = (now) => {
+            if (!dialog.open) return;
+            const scale = Math.min(1, 900 / Math.max(visual.clientWidth, visual.clientHeight, 1));
+            const width = Math.max(1, Math.round(visual.clientWidth * scale)), height = Math.max(1, Math.round(visual.clientHeight * scale));
+            if (canvas.width !== width) canvas.width = width;
+            if (canvas.height !== height) canvas.height = height;
+            const phase = (Math.max(0, now - started) % 6000) / 6000;
+            paintPhotoEditorPattern(context, width / 2, height / 2, phase, hypno.entry.pattern);
+            frame = requestAnimationFrame(animate);
+        };
+        if (context) frame = requestAnimationFrame(animate);
+    }
+}
+
+function playRouletteRoundAudio(controls, result, showNote, ready) {
+    const player = document.createElement("audio");
+    player.controls = true;
+    player.preload = "auto";
+    player.volume = .5;
+    player.setAttribute("aria-label", result.track.name);
+    const url = URL.createObjectURL(result.track.blob);
+    const start = rouletteClipTime(result.entry.start) || 0, end = rouletteClipTime(result.entry.end);
+    let invalid = false;
+
+    player.addEventListener("loadedmetadata", () => {
+        invalid = start >= player.duration || (end !== null && end > player.duration);
+        if (invalid) {
+            player.pause();
+            player.controls = false;
+            showNote("The selected audio time falls outside the track.");
+            ready();
+        } else if (start) player.currentTime = start;
+    }, { once: true });
+    player.addEventListener("canplay", ready, { once: true });
+    player.addEventListener("play", () => {
+        if (invalid) { player.pause(); return; }
+        if (player.readyState && (player.currentTime < start || (end !== null && player.currentTime >= end))) player.currentTime = start;
+    });
+    const enforceEnd = () => {
+        if (player.paused || end === null || player.currentTime < end) return;
+        player.pause();
+        player.currentTime = end;
+    };
+    player.addEventListener("timeupdate", enforceEnd);
+    player.addEventListener("error", () => {
+        if (player.isConnected) showNote("Could not play this audio file.");
+        ready();
+    }, { once: true });
+    controls.appendChild(player);
+    player.src = url;
+    const timer = window.setInterval(enforceEnd, 80);
+    void player.play().catch((error) => {
+        if (player.isConnected && error.name === "NotAllowedError") showNote("Press Play to start the selected audio.");
+    });
+    return () => {
+        clearInterval(timer);
+        player.pause();
+        player.removeAttribute("src");
+        player.load();
+        URL.revokeObjectURL(url);
+    };
+}
+
 function getRouletteSlideshowSettings() {
     const serverId = getActiveServer()?.id || "main";
     const saved = state.structure.settings.rouletteSlideshowSettings?.[serverId] || {};
@@ -14553,6 +15586,15 @@ async function getLocalAudioTrack(id) {
     return localAudioRequest("readonly", (store, done) => { const request = store.get(id); request.onsuccess = () => done(request.result || null); });
 }
 function putLocalAudioTrack(track) { return localAudioRequest("readwrite", (store) => store.put(track)); }
+async function importLocalAudioFile(file) {
+    if (!file.type.startsWith("audio/") && !/\.(m4a|mp3|wav|aac|ogg|opus|flac)$/i.test(file.name))
+        throw new Error(file.name + " is not a supported audio file.");
+    const name = file.name.replace(/\.[^.]+$/, "").slice(0, 100) || "Audio track";
+    const track = { id: newLocalGameRecordId(), name, originalName: name, size: file.size, blob: file };
+    await putLocalAudioTrack(track);
+    return track;
+}
+
 function deleteLocalAudioTrack(id) { return localAudioRequest("readwrite", (store) => store.delete(id)); }
 
 function normalizedPersonalTags(values) {
@@ -14934,7 +15976,7 @@ function renderLocalAudioSettings(openInitially = false) {
         } catch (error) { if (section.isConnected) status.textContent = `Could not open local audio storage: ${error.message}`; }
     };
     section.addEventListener("toggle", () => { if (section.open && !editing) void refresh(); });
-    input.addEventListener("change", async () => { const files = Array.from(input.files || []); if (!files.length) return; editing = true; input.disabled = true; let imported = 0; try { for (const file of files) { if (!file.type.startsWith("audio/") && !/\.(m4a|mp3|wav|aac|ogg|opus|flac)$/i.test(file.name)) throw new Error(`${file.name} is not a supported audio file.`); const initialName = file.name.replace(/\.[^.]+$/, "").slice(0, 100) || "Audio track"; await putLocalAudioTrack({ id: newLocalGameRecordId(), name: initialName, originalName: initialName, size: file.size, blob: file }); imported++; } status.textContent = `Imported ${imported} ${imported === 1 ? "track" : "tracks"} locally. You can rename them below.`; } catch (error) { status.textContent = `Imported ${imported} of ${files.length}. ${error.message || "Local storage is full or unavailable."}`; } finally { editing = false; input.disabled = false; input.value = ""; await refresh(); } });
+    input.addEventListener("change", async () => { const files = Array.from(input.files || []); if (!files.length) return; editing = true; input.disabled = true; let imported = 0; try { for (const file of files) { await importLocalAudioFile(file); imported++; } status.textContent = `Imported ${imported} ${imported === 1 ? "track" : "tracks"} locally. You can rename them below.`; } catch (error) { status.textContent = `Imported ${imported} of ${files.length}. ${error.message || "Local storage is full or unavailable."}`; } finally { editing = false; input.disabled = false; input.value = ""; await refresh(); } });
     return section;
 }
 
@@ -18695,7 +19737,9 @@ function renderMessage(message, sourceChannelId = state.activeChannelId) {
         article.appendChild(text);
     }
 
-    renderAttachments(message.attachments, message, sourceChannelId).forEach((attachment) => article.appendChild(attachment));
+    const roulette = getRouletteCard(message);
+    if (roulette) article.appendChild(renderSavedRouletteCard(message, sourceChannelId, roulette));
+    else renderAttachments(message.attachments, message, sourceChannelId).forEach((attachment) => article.appendChild(attachment));
     const linkedPhotos = renderLinkedPhotoReferences(message);
     if (linkedPhotos) article.appendChild(linkedPhotos);
 
@@ -19093,6 +20137,7 @@ function openStreamlinedHub() {
         addGroup("Play & focus", [
             ["Channel quiz", () => openView("channelQuiz", "quiz")],
             ["Zoom quiz", () => openView("zoomQuiz", "zoom-quiz")],
+            ["Roulette cards", () => openRouletteCardEditor()],
             ["Roulette slideshow", () => openView("rouletteSlideshow", "roulette-slideshow")],
             ["Image draft", () => openView("imageDraft", "image-draft")],
             ["Focus session", () => openView("focusSession", "focus")],
@@ -20993,18 +22038,15 @@ function openImageViewer(attachment, altText = "Local photo", items = null, init
     const history = document.createElement("button");
     history.type = "button"; history.textContent = "Photo history";
     history.addEventListener("click", () => { if (gallery[index].ref) openAuctionPhotoHistory(gallery[index].ref); });
-    const edit = (label, mode) => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.textContent = label;
-        button.addEventListener("click", () => {
-            const { attachment, ref } = gallery[index];
-            dismiss();
-            openPhotoCopyEditor(mode, attachment, ref);
-        });
-        return button;
-    };
-    controls.append(close, previous, next, zoomOut, zoomIn, history, edit("Hypno", "hypno"), edit("Caption", "captioned"), count);
+    const edit = (label, openEditor) => photoEditorButton(label, () => {
+        const { attachment, ref } = gallery[index];
+        dismiss();
+        openEditor(attachment, ref);
+    });
+    controls.append(close, previous, next, zoomOut, zoomIn, history,
+        edit("Hypno", (photo, ref) => openPhotoCopyEditor("hypno", photo, ref)),
+        edit("Caption", (photo, ref) => openPhotoCopyEditor("captioned", photo, ref)),
+        edit("Roulette", (photo, ref) => openRouletteCardEditor({ photo, channelId: ref?.channelId })), count);
     let startX = 0; let startY = 0; let startPanX = 0; let startPanY = 0;
     let pinchDistance = 0; let pinchZoom = 1; let usedPinch = false;
     const pointers = new Map();
