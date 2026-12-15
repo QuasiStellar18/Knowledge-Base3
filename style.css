@@ -8201,6 +8201,51 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
     pointer-events: none;
 }
 
+.photoCopyEditor.photoEditorDrawingFocus { grid-template-rows: minmax(0, 1fr); }
+
+.photoEditorDrawingFocus .photoCopyEditorBody {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+}
+
+.photoEditorDrawingFocus .photoCopyPreview {
+    container-type: size;
+}
+
+.photoCopyEditor.photoEditorDrawingFocus canvas {
+    width: auto;
+    width: min(100cqw, calc(100cqh * var(--photo-editor-aspect, 1)));
+    height: auto;
+    max-height: 100%;
+    pointer-events: auto;
+}
+
+.photoEditorFocusSidebar {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    align-items: stretch;
+    gap: 8px;
+}
+
+.photoEditorFocusSidebar .photoEditorActions {
+    flex-direction: column;
+    align-items: stretch;
+}
+
+@media (max-width: 580px) {
+    .photoEditorDrawingFocus .photoCopyEditorBody {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr) auto;
+    }
+
+    .photoEditorFocusSidebar,
+    .photoEditorFocusSidebar .photoEditorActions {
+        flex-direction: row;
+        flex-wrap: wrap;
+    }
+}
+
 .photoEditorFullscreen > [role="status"] { display: none; }
 .photoCopyEditor h2 { margin: 0; font-size: clamp(19px, 3vw, 26px); }
 .photoCopyEditor footer { margin-top: 12px; }
@@ -8328,4 +8373,313 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 @media (max-width: 640px) {
     .photoCopyEditorBody { grid-template-columns: minmax(0, 1fr); }
     .photoCopyPreview canvas { max-height: 55dvh; }
+}
+
+.rouletteCardEditor[open] {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    width: min(990px, calc(100% - 24px));
+    max-height: calc(100dvh - 24px);
+    overflow: hidden;
+    border-color: color-mix(in srgb, var(--muted) 20%, transparent);
+}
+
+.rouletteCardEditor > header { flex-wrap: nowrap; margin-bottom: 18px; }
+.rouletteCardEditor h2 {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.rouletteCardEditor button { border-radius: 9px; }
+.rouletteCardEditor > header button { background: var(--panel-hover); }
+.rouletteCardEditor .roulettePrimary,
+.rouletteCardPreview.needsPhoto .rouletteCardPhotoActions button:first-child {
+    background: var(--ui-tint);
+    color: #22141e;
+    font-weight: 700;
+    padding-inline: 18px;
+}
+
+.rouletteCardEditorBody {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(310px, 1fr);
+    align-items: start;
+    gap: 22px;
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+}
+
+.rouletteCardPreview { display: grid; gap: 8px; }
+.rouletteCardPreview.needsPhoto {
+    min-height: clamp(240px, 42dvh, 420px);
+    place-items: center;
+    border-radius: 12px;
+    border: 1px dashed color-mix(in srgb, var(--ui-tint) 60%, var(--border));
+    background: color-mix(in srgb, var(--ui-tint) 5%, var(--sidebar-bg));
+}
+
+.rouletteCardPhotoActions,
+.rouletteCardActions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.rouletteCardPhotoActions { justify-content: center; }
+.needsPhoto .rouletteCardPhotoActions { flex-direction: column; }
+.rouletteCardPhotoActions button { background: var(--panel-hover); }
+.rouletteCardPhotoActions button:nth-child(2) { color: var(--text); background: transparent; }
+.rouletteCardEditor.isPlayingCard { width: min(820px, calc(100% - 24px)); }
+.isPlayingCard .rouletteCardEditorBody { grid-template-columns: minmax(0, 1fr); }
+.rouletteCardEditor > footer {
+    display: grid;
+    margin-top: 14px;
+    border-top: 1px solid color-mix(in srgb, var(--muted) 22%, transparent);
+    padding-top: 14px;
+}
+
+.rouletteCardEditor footer p { color: var(--text); overflow-wrap: anywhere; max-height: 15dvh; overflow: auto; }
+.rouletteCardActions { justify-content: end; }
+.rouletteCardActions button:not(.roulettePrimary) { background: var(--panel-hover); }
+
+.rouletteCardSurface {
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    align-items: end;
+    min-height: clamp(270px, 46dvh, 460px);
+    padding: clamp(10px, 2vw, 18px);
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--chat-bg);
+}
+
+.rouletteCardCover {
+    position: absolute;
+    z-index: -2;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.rouletteCardPanels {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(clamp(8.25rem, 30%, 100%), 1fr));
+    align-items: start;
+    gap: 8px;
+    margin-top: clamp(90px, 16dvh, 170px);
+}
+
+.rouletteCardPanel {
+    min-width: 0;
+    padding: 9px 11px;
+    border: 1px solid #ffffff30;
+    border-radius: 9px;
+    background: #18151acd;
+    color: #f5edf2;
+    overflow-wrap: anywhere;
+}
+
+.rouletteCardPanel ol {
+    display: grid;
+    gap: 4px;
+    margin: 5px 0 0;
+    padding-left: 1.25em;
+    color: #ded6df;
+}
+
+.rouletteCardPanel li { padding: 2px 4px; }
+.rouletteCardPanel li.isRolled {
+    border-radius: 4px;
+    background: #f3d58b;
+    color: #231912;
+    font-weight: 700;
+}
+.rouletteCardPanel li.isRolled::marker { color: #fff2ad; font-weight: 700; }
+
+.rouletteCardBuilder,
+.rouletteCardBuilder label,
+.rouletteCardCategories,
+.rouletteCardOptions,
+.rouletteCardEntry,
+.rouletteCardNote {
+    display: grid;
+    gap: 10px;
+    min-width: 0;
+}
+.rouletteCardBuilder { padding: 3px; }
+.rouletteCardBuilder label { gap: 5px; font-size: 14px; }
+.rouletteCardBuilder > strong { margin-top: 8px; }
+.rouletteCardBuilder > p { font-size: 14px; margin: 0 0 4px; }
+.rouletteCardBuilder :is(input:not([type="file"]), select, textarea) {
+    border-radius: 8px;
+    border: 1px solid color-mix(in srgb, var(--muted) 23%, transparent);
+    min-height: 42px;
+    padding: 8px 10px;
+    background: var(--sidebar-bg);
+    width: 100%;
+    color: var(--text);
+}
+.rouletteCardBuilder :is(input, textarea)::placeholder { color: var(--muted); }
+.rouletteCardChoices {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 7px;
+}
+.rouletteCardChoices button {
+    border: 1px solid color-mix(in srgb, var(--ui-tint) 36%, transparent);
+    background: color-mix(in srgb, var(--ui-tint) 14%, var(--panel-bg));
+    font-size: 14px;
+    padding-inline: 5px;
+}
+.rouletteCardChoices button::before { content: "+ "; color: var(--ui-tint); }
+.rouletteCardCategory {
+    min-width: 0;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--panel-bg) 52%, var(--sidebar-bg));
+    border: 1px solid var(--border);
+}
+.rouletteCardBuilder summary { cursor: pointer; }
+.rouletteCardCategory > summary {
+    font-weight: 600;
+    min-height: 42px;
+    padding: 11px 12px;
+    overflow-wrap: anywhere;
+}
+.rouletteCardCategory[open] > summary { color: var(--ui-tint); }
+.rouletteCardCategoryFields {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 2px 12px 12px;
+}
+.rouletteCardCategoryFields > :is(label, .rouletteCardOptions) { flex: 1 0 100%; }
+.rouletteCardEntry { position: relative; padding-right: 40px; }
+.rouletteCardEntry:only-child { padding-right: 0; }
+.rouletteCardEntry:only-child > .rouletteRemoveOption { display: none; }
+.rouletteCardEntry + .rouletteCardEntry { border-top: 1px solid var(--border); padding-top: 10px; }
+.rouletteCardEntry .rouletteRemoveOption {
+    background: transparent;
+    position: absolute;
+    right: 0;
+    top: 18px;
+    width: 38px;
+    font-size: 20px;
+}
+.rouletteCardEntry + .rouletteCardEntry .rouletteRemoveOption { top: 28px; }
+.rouletteCardPair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+}
+.rouletteCardCategoryFields .rouletteCardRemoveCategory {
+    margin-left: auto;
+    color: var(--muted);
+    background: transparent;
+    font-size: 14px;
+}
+.rouletteCardNote { max-width: 780px; }
+.rouletteCardNote .rouletteCardSurface { min-height: clamp(200px, 36dvh, 350px); }
+
+.rouletteCardRound {
+    box-sizing: border-box;
+    position: fixed;
+    inset: 0;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    width: 100%;
+    height: 100dvh;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right))
+        max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+    gap: 8px;
+    overflow: hidden;
+    border: 0;
+    background: var(--chat-bg);
+    color: var(--text);
+}
+
+.rouletteCardRound:not([open]) { display: none; }
+.rouletteCardRound::backdrop { background: #120e17e6; }
+.rouletteCardRound > header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.rouletteCardRound h2 { margin: 0; font-size: clamp(18px, 4vw, 24px); }
+.rouletteCardRound button { min-height: 42px; padding: 6px 10px; }
+.rouletteRoundStage {
+    display: grid;
+    place-items: center;
+    container-type: size;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.rouletteRoundVisual {
+    position: relative;
+    width: min(100%, calc(100cqh * var(--roulette-round-aspect, 1.5)));
+    aspect-ratio: var(--roulette-round-aspect, 1.5);
+    overflow: hidden;
+}
+
+.rouletteRoundVisual img,
+.rouletteRoundVisual canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+
+.rouletteRoundHypno { opacity: .48; pointer-events: none; }
+.rouletteRoundControls {
+    display: grid;
+    justify-items: center;
+    gap: 6px;
+}
+
+.rouletteRoundTasks {
+    max-height: 25dvh;
+    margin: 0;
+    padding: 6px 12px 6px 28px;
+    overflow: auto;
+    overflow-wrap: anywhere;
+}
+
+.rouletteRoundControls [role="status"] { margin: 0; }
+.rouletteRoundControls [role="status"]:empty { display: none; }
+.rouletteRoundControls audio { width: min(100%, 420px); }
+
+@media (min-width: 761px) {
+    .rouletteCardPreview { position: sticky; top: 0; }
+}
+
+@media (max-width: 760px) {
+    .rouletteCardEditorBody { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+    .rouletteCardPanels { grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.25rem), 1fr)); }
+    .rouletteCardSurface { min-height: 235px; }
+    .rouletteCardPreview.needsPhoto { min-height: 155px; }
+    .rouletteCardEditor > header { margin-bottom: 12px; }
+    .rouletteCardEditor .rouletteCardActions button { flex: 1 0 auto; padding-inline: 9px; }
+    .rouletteCardEditor h2 { font-size: 19px; }
+    .rouletteCardEditor > footer { padding-top: 10px; margin-top: 10px; }
+}
+
+@media (max-width: 390px) {
+    .rouletteCardChoices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .rouletteCardEditor > header { flex-wrap: wrap; }
+    .rouletteCardEditor.isPlayingCard h2 { flex-basis: 8rem; }
 }
