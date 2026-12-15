@@ -8683,3 +8683,185 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
     .rouletteCardEditor > header { flex-wrap: wrap; }
     .rouletteCardEditor.isPlayingCard h2 { flex-basis: 8rem; }
 }
+
+/* Build 196. Backup dialogs work in both layouts. */
+.uiDialog {
+    width: min(480px, calc(100% - 24px));
+    max-height: calc(100dvh - 32px);
+    padding: 20px;
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    color: var(--text);
+    background: var(--panel-bg);
+    overflow: auto;
+    overflow-wrap: anywhere;
+}
+.uiDialog[open], .uiBlock, .uiBoard { display: grid; gap: 12px; }
+.uiDialog::backdrop { background: #100c16bd; }
+.uiDialog header, .newNewUI .photoActionSheetCard header { display:flex; justify-content:space-between; align-items:center; gap:10px; }
+.uiDialog h2 { font-size: 20px; }
+.uiDialog :is(p,h2,h3) { margin: 0; }
+.uiDialog p { color: var(--muted); line-height:1.45; }
+.uiDialog :is(input:not([type=checkbox]),select), .uiTabs :is(select,input), #new-new-ui ~ input {
+    width:100%; min-width:0; padding:10px; border:1px solid var(--border); border-radius:9px; background:var(--sidebar-bg); color:var(--text);
+}
+.uiDialog button,.uiGroup button,.uiNav button,.uiTabs button,.uiBoard button,.uiNotice button {
+    min-height:40px; color:var(--text); background:var(--panel-hover); border-radius:10px; padding:8px 12px;
+}
+.uiDialog > button:last-child,.uiTabs button[aria-pressed=true],.uiNotice button { background:var(--ui-tint);color:#261627;font-weight:700; }
+.uiGroup { min-width:0; width:100%; }
+.uiGroup > summary { cursor:pointer; font-weight:600; padding:12px 6px; }
+.uiGroup > button { margin:3px 0; }
+.uiBlock[hidden], .uiFiltered { display:none!important; }
+.uiTabs,.uiNav { display:flex;gap:6px;flex-wrap:wrap;align-items:center; }
+.uiTabs { grid-column:1/-1; }
+.uiNav { padding:8px; border-bottom:1px solid var(--border); }
+.uiNav > button,.uiTabs > button { flex:1 0 auto; }
+.uiNav .uiGroup button { width:100%;text-align:left;overflow-wrap:anywhere; }
+.uiNav .uiGroup summary { padding:7px 4px; color:var(--muted); }
+.uiNotice { display:flex; align-items:center; gap:14px; position:fixed; bottom:max(80px,env(safe-area-inset-bottom)); left:50%; transform:translateX(-50%); max-width:94vw; width:max-content; padding:10px 15px; background:#221c28; color:white; border:1px solid #ffffff40; border-radius:15px; z-index:9999; box-shadow:0 6px 26px #0005; }
+.newNewUI .smartChannel { grid-template-columns:minmax(0,1fr); }
+.newNewUI .channel span:last-child { white-space:normal; overflow-wrap:anywhere; }
+.newNewUI #topbar .topActions > :is(#deleteChannelBtn,#comparePhotosBtn,#randomMessageBtn,#lockWorkspaceBtn) {display:none!important;}
+.newNewUI #topbar .topActions { align-items:center; justify-content:flex-end; }
+.newNewUI #topbar .searchWrap { width:clamp(190px,23vw,420px); }
+.newNewUI #topbar .searchWrap span {position:absolute;clip-path:inset(100%);}
+.newNewUI #topbar #searchInput { width:100%; min-height:40px; }
+.newNewUI #topbar .uiMore {display:block;min-width:44px;min-height:40px;}
+.newNewUI .photoActionSheetCard {max-height:calc(100dvh - 32px);overflow:auto;overscroll-behavior:contain;display:block;min-width:0;padding:0 14px 14px;}
+.newNewUI .photoActionSheetCard header {position:sticky;top:0;background:#1e1f22;padding:10px 0;z-index:2;}
+.newNewUI .photoActionSheetCard header strong { min-width:0; }
+.newNewUI .photoActionSheetCard .uiGroup {border-bottom:1px solid #ffffff24;margin-top:5px;}
+.newNewUI .photoActionSheetCard .uiGroup button {width:100%;}
+.newNewUI .photoActionSheetCard .uiTabs button {text-align:center;}
+.newNewUI .imageAttachment {position:relative;}
+.newNewUI .photoSelector {width:25px;height:25px;z-index:3;accent-color:var(--ui-tint);}
+.newNewUI #batchActions {position:sticky;top:0;z-index:9;display:flex;flex-wrap:wrap;gap:5px;background:var(--panel-bg);}
+.newNewUI :is(.uiBoard,.auctionProfileDetail) progress { display:block; width:100%;accent-color:var(--ui-tint);height:12px;margin-top:6px; }
+.newNewUI .uiBoard button {text-align:left;}
+.newNewUI .auctionStagePlaying .blindAuctionControls {position:sticky;bottom:0;z-index:6;background:var(--panel-bg);padding:10px;max-height:45dvh;overflow:auto;box-shadow:0 -4px 14px #0003;}
+.newNewUI .uiBid {grid-column:1/-1;flex:1 0 100%;position:sticky;top:0;background:var(--panel-bg);padding:4px;color:var(--ui-tint);}
+.newNewUI .auctionBidderChip.isOut {opacity:.68;}
+.newNewUI .auctionBidderChip.isActive {outline:2px solid var(--ui-tint);}
+.newNewUI .auctionBidderChip.isLeading {border-color:#6cdca5;}
+.newNewUI .photoCopyEditor:not(.photoEditorFullscreen) .photoCopyPreview {position:sticky;top:0;z-index:3;background:var(--panel-bg);}
+.newNewUI :is(.settingsPage,.blindAuction,.thisOrThatChannel) button {min-height:40px;border-radius:10px;}
+.newNewUI button:focus-visible,.uiDialog :focus-visible {outline:2px solid var(--ui-tint);outline-offset:2px;}
+@media(max-width:800px) {
+    .newNewUI #topbar .searchWrap {flex:1 1 150px;width:auto;min-width:90px;}
+    .newNewUI #topbar .chatTimerQuick {display:none;}
+    .newNewUI.uiBrowsing :is(#input-bar,#mobileQuickActions) {display:none!important;}
+    .newNewUI .photoCopyEditor:not(.photoEditorFullscreen) .photoCopyPreview canvas {max-height:30dvh;object-fit:contain;}
+    .newNewUI .photoCopyEditor:not(.photoEditorFullscreen) .photoCopyPreview {max-height:34dvh;overflow:auto;}
+    .newNewUI .auctionOwnerTabs {display:flex;flex-wrap:wrap;}
+}
+.newNewUI .imageAttachment {width:fit-content;max-width:100%;}
+.newNewUI .uiNav > .uiGroup[open] {display:block;}
+.newNewUI .uiNav + .category > button.categoryHeader {display:block;text-align:left;}
+.newNewUI #topbar .topActions {display:flex;flex-direction:row;flex-wrap:nowrap;}
+@media(max-width:800px) {
+    .newNewUI #topbar .topActions .uiMore {width:44px;flex:0 0 44px;}
+    .newNewUI #topbar .topActions .searchWrap {width:auto;flex:1 1 auto;}
+    .newNewUI #topbar {gap:6px;}
+    .newNewUI #topbar .topActions {width:100%;}
+}
+
+/* Pattern colors and Roulette playback */
+.hypnoSwatch { height:14px; border:1px solid #ffffff40; border-radius:8px; }
+.rouletteCardEditor > header {flex-wrap:wrap;gap:8px;}
+.roulettePlayOptions,.rouletteDice { display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap; }
+.roulettePlayOptions {flex:1 0 100%;padding-top:4px;}
+.roulettePlayOptions label {display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:14px;min-height:34px;}
+.roulettePlayOptions input[type="checkbox"] { width:18px;height:18px;accent-color:var(--ui-tint); }
+.roulettePlayOptions input[type="number"] {width:68px; background:var(--sidebar-bg);border:1px solid var(--border);border-radius:8px;color:var(--text);padding:5px;}
+.rouletteChance {flex:1 0 100%;padding:5px 10px;text-align:center;font-size:14px;font-weight:700;border-radius:8px;
+    background:linear-gradient(90deg,#bc255b var(--risk),#42192b var(--risk));color:white;}
+.rouletteRisk {color:#ff9dbc;font-size:14px;}
+.rouletteDice {justify-content:center;gap:6px;max-height:16dvh;overflow:auto;}
+.rouletteDie {display:flex;align-items:center;gap:6px;padding:5px 9px;border-radius:8px;background:var(--sidebar-bg);font-weight:600;font-size:14px;min-width:0;overflow-wrap:anywhere;}
+.rouletteDie {perspective:180px;}
+.rouletteDie b {--side:22px;display:block;position:relative;width:var(--side);height:var(--side);flex-shrink:0;transform-style:preserve-3d;color:var(--ui-tint);}
+.rouletteDie i {position:absolute;inset:0;display:grid;place-content:center;font:normal 22px/1 system-ui,sans-serif;border-radius:5px;background:#382638;backface-visibility:hidden;transform:var(--turn,rotateX(0deg)) translateZ(calc(var(--side) / 2));}
+.rouletteDie i:nth-child(2) {--turn:rotateX(90deg);}
+.rouletteDie i:nth-child(3) {--turn:rotateY(90deg);}
+.rouletteDie i:nth-child(4) {--turn:rotateY(-90deg);}
+.rouletteDie i:nth-child(5) {--turn:rotateX(-90deg);}
+.rouletteDie i:nth-child(6) {--turn:rotateY(180deg);}
+@media (prefers-reduced-motion:no-preference) {
+    .rouletteDie b {transition:transform 65ms linear;}
+}
+.rouletteDie.settled b {color:#f3d58b;}
+.rouletteCardEditor footer:has(.rouletteCardActions[hidden]):has(p:empty) {display:none;}
+@media(max-width:560px) {
+    .rouletteCardEditor > header {gap:6px;margin-bottom:8px;}
+    .roulettePlayOptions {gap:2px 12px;}
+    .rouletteDie {font-size:12px;padding:3px 7px;}
+    .rouletteDie b {--side:20px;}
+    .rouletteDie i {font-size:20px;}
+    .rouletteCardEditor.isPlayingCard .rouletteCardPanels {margin-top:clamp(60px,12dvh,110px);}
+}
+
+/* Focus drawing keeps the viewport and tool tray independent. */
+.photoEditorDrawingFocus .photoCopyPreview {touch-action:none;overscroll-behavior:contain;overflow:clip;}
+.photoEditorDrawingFocus .photoCopyPreview canvas {touch-action:none;cursor:grab;transform-origin:center;}
+.photoEditorDrawingFocus .photoCopyPreview canvas.photoEditorCanvasActive {cursor:crosshair;}
+.photoEditorDrawingFocus .drawingPan canvas:active {cursor:grabbing;}
+.drawingZoom {display:grid;grid-template-columns:1fr auto 1fr;gap:4px;}
+.drawingZoom button {padding:7px 9px;min-height:36px;}
+.drawingZoom button:last-child {grid-column:1/-1;}
+.drawingZoom button[aria-pressed=true] {background:var(--ui-tint);color:#22141e;}
+.photoEditorFocusSidebar {min-height:0;overflow:auto;}
+@media(max-width:580px),(max-height:450px) {
+    .photoEditorFocusSidebar {justify-content:center;gap:6px;}
+    .photoEditorFocusSidebar .photoEditorActions {gap:6px;}
+    .photoEditorFocusSidebar button {font-size:13px;padding:7px 9px;}
+    .drawingZoom {grid-template-columns:repeat(4,auto);}
+    .drawingZoom button:last-child {grid-column:auto;}
+}
+.hypnoStack summary {cursor:pointer;font-weight:650;color:var(--ui-tint);padding:7px 0;}
+.hypnoStack[open],.hypnoLayer,.hypnoLayerList {display:grid;gap:10px;min-width:0;}
+.hypnoLayer {background:var(--chat-bg);border-radius:10px;padding:10px;}
+.hypnoStack small,.rouletteExtras small {color:var(--muted);line-height:1.45;}
+.rouletteExtras[open] {display:grid;gap:12px;width:min(510px,94vw);max-height:92dvh;overflow:auto;overscroll-behavior:contain;}
+.rouletteExtras fieldset label.rouletteOption {display:grid;grid-template-columns:22px 1fr;cursor:pointer;}
+.rouletteExtras label.rouletteOption small {grid-column:2;}
+.rouletteExtras input[type=checkbox] {width:18px;height:18px;accent-color:var(--ui-tint);}
+.rouletteExtras > button {position:sticky;bottom:0;background:var(--ui-tint);color:#22141e;font-weight:650;}
+.rouletteExtras [role=status] {margin:0;}
+.rouletteExtras .rouletteSpecial:not([hidden]),.rouletteListCards {display:grid;gap:6px;}
+.rouletteListCards {max-height:32dvh;overflow:auto;}
+.rouletteExtras .rouletteListCards label {grid-template-columns:24px 28px 1fr;padding:6px;overflow-wrap:anywhere;background:var(--chat-bg);border-radius:6px;cursor:pointer;}
+.rouletteListCards b {color:var(--ui-tint);}
+.roulettePlayOptions button {max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:14px;}
+.rouletteCardPanel.mysteryPending ol {visibility:hidden;}
+.rouletteCardPanel.mysteryPending {position:relative;}
+.rouletteCardPanel.mysteryPending::after {content:"?";position:absolute;left:12px;top:32px;font-size:21px;color:#f3d58b;}
+.rouletteCardEditor > header {max-height:38dvh;overflow:auto;}
+
+/* Workspace activity */
+.personalPage,.personalPage .statsSection,.personalPage .statsIntro {min-width:0;grid-template-columns:minmax(0,1fr);}
+.personalTabs {display:flex;gap:6px;flex-wrap:wrap;}
+.personalTabs button {flex:auto;font-weight:600;font-size:14px;}
+.personalTabs button[aria-current=page] {color:#22141e;background:var(--ui-tint);}
+.discoveryStage > button {display:grid;place-items:center;width:100%;background:var(--chat-bg);padding:0;overflow:hidden;}
+.discoveryStage > button img {display:block;max-width:100%;max-height:54dvh;object-fit:contain;}
+.personalPage .dailyGoal {grid-template-columns:minmax(0,1fr) auto;column-gap:18px;align-items:center;}
+.dailyGoal button {grid-column:2;grid-row:1 / 4;min-width:90px;}
+.dailyGoal progress {height:9px;accent-color:var(--ui-tint);width:100%;}
+.personalPhoto {display:grid;grid-template-columns:56px minmax(0,1fr) auto;gap:12px;align-items:center;text-align:left;}
+.personalPhoto img {width:56px;height:54px;object-fit:cover;border-radius:6px;}
+.personalPhoto span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.personalTrend {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));align-items:end;gap:6px;}
+.personalTrend div {display:grid;justify-items:center;gap:6px;font-variant-numeric:tabular-nums;}
+.personalTrend i {width:min(70%,40px);background:var(--ui-tint);border-radius:6px 6px 0 0;}
+.personalTrend small {color:var(--muted);}
+@media(max-width:600px) {
+    .personalTabs button {font-size:12px;padding:8px;}
+    .personalPage .statsMetricGrid {grid-template-columns:repeat(2,minmax(0,1fr));}
+    .personalPage h3 {font-size:16px;}
+}
+body.activityViewOpen :is(#input-bar,.searchWrap,#mobileRandomBtn,#mobileAddImageBtn) {display:none !important;}
+body.activityViewOpen #mobileQuickActions {grid-template-columns:repeat(2,minmax(0,1fr));}
+@media(max-width:600px) {
+    .discoveryStage > button img {max-height:40dvh;}
+}
