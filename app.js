@@ -83,7 +83,7 @@ const UNLOCK_SESSION_KEY = "knowledgeDiscordUnlocked";
 const MAX_LOCAL_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_LOCAL_IMAGES_PER_SEND = 12;
 const IMAGE_DRAFT_WHEEL_SPIN_MS = 1800;
-const APP_BUILD_VERSION = "189";
+const APP_BUILD_VERSION = "191";
 const AUCTION_BLACK_HEART = "🖤";
 const AUCTION_BLACK_HEART_BASE_CENTS = 1200;
 const AUCTION_BLACK_HEART_CASH_PER_LOT = 1;
@@ -2317,6 +2317,112 @@ async function savePhotoEditorCopy(serverId, channelName, blob, originalName, ca
     return channel;
 }
 
+function openPhotoEditorWorkspacePicker(serverId, initialChannelId, choose) {
+    const server = state.structure.servers.find(({ id }) => id === serverId);
+    const channels = server?.categories.filter((category) => !category.hidden)
+        .flatMap((category) => category.channels.filter((channel) => !channel.hidden)) || [];
+    const picker = document.createElement("dialog"), header = document.createElement("header"), title = document.createElement("h2");
+    const controls = document.createElement("div"), grid = document.createElement("div"), status = document.createElement("p");
+    picker.className = "photoCopyEditor photoEditorWorkspacePicker";
+    picker.setAttribute("aria-label", "Choose a workspace photo");
+    title.textContent = "Choose a workspace photo";
+    header.append(title, photoEditorButton("Cancel", () => picker.close()));
+    controls.className = "photoEditorPickerControls";
+    const channelSelect = photoEditorField(controls, "Channel", document.createElement("select"));
+    for (const channel of channels) channelSelect.add(new Option(`#${channel.name}`, channel.id));
+    if (channels.some(({ id }) => id === initialChannelId)) channelSelect.value = initialChannelId;
+    const search = photoEditorField(controls, "Search photos", photoEditorInput("search", "", { placeholder: "Name or note" }));
+    grid.className = "adventureMediaPickerGrid";
+    status.setAttribute("role", "status");
+    let options = [], matches = [], shown = 0, request = 0;
+    const urls = new Set();
+    const more = photoEditorButton("Show more photos", showMore);
+    more.hidden = true;
+    picker.append(header, controls, status, grid, more);
+
+    function clearGrid() {
+        grid.replaceChildren();
+        for (const url of urls) URL.revokeObjectURL(url);
+        urls.clear();
+        shown = 0;
+        more.hidden = true;
+    }
+
+    function showMore() {
+        for (const { attachment, label } of matches.slice(shown, shown + 24)) {
+            const image = document.createElement("img"), text = document.createElement("span");
+            image.alt = "";
+            image.loading = "lazy";
+            if (attachment.blob) {
+                image.src = URL.createObjectURL(attachment.blob);
+                urls.add(image.src);
+            } else image.src = attachment.dataUrl || "";
+            text.textContent = label;
+            const button = photoEditorButton("", () => {
+                picker.close();
+                choose(attachment, channelSelect.value);
+            });
+            button.append(image, text);
+            grid.appendChild(button);
+        }
+        shown = grid.childElementCount;
+        more.hidden = shown >= matches.length;
+    }
+
+    function filterPhotos() {
+        clearGrid();
+        const query = search.value.trim().toLowerCase();
+        matches = options.filter((option) => option.searchText.includes(query));
+        status.textContent = matches.length ? "" : query ? "No photos match your search." : "No photos in this channel.";
+        showMore();
+    }
+
+    async function loadChannel() {
+        const id = ++request, channelId = channelSelect.value;
+        clearGrid();
+        search.disabled = true;
+        if (!channelId) {
+            controls.hidden = true;
+            status.textContent = "There are no photo channels in this workspace.";
+            return;
+        }
+        status.textContent = "Loading photos…";
+        try {
+            const cached = state.messagesByChannel.get(channelId), count = state.channelMessageCounts.get(channelId);
+            const messages = cached && (count == null || cached.length >= count) ? cached : await getChannelMessages(channelId);
+            if (!picker.open || id !== request) return;
+            options = [...messages].reverse().flatMap((message) => (message.attachments || [])
+                .filter((attachment) => attachment.type?.startsWith("image/") && shouldShowAttachment(attachment))
+                .map((attachment) => ({
+                    attachment,
+                    label: attachment.note || attachment.name || "Workspace photo",
+                    searchText: `${attachment.name || ""} ${attachment.note || ""} ${message.text || ""}`.toLowerCase()
+                })));
+            filterPhotos();
+        } catch (error) {
+            if (!picker.open || id !== request) return;
+            console.warn("Could not load workspace photos for the editor:", error);
+            options = [];
+            status.textContent = "Could not load this channel. Try another channel.";
+        } finally {
+            if (picker.open && id === request) search.disabled = false;
+        }
+    }
+
+    channelSelect.addEventListener("change", () => {
+        search.value = "";
+        void loadChannel();
+    });
+    search.addEventListener("input", filterPhotos);
+    picker.addEventListener("close", () => {
+        clearGrid();
+        picker.remove();
+    }, { once: true });
+    document.body.appendChild(picker);
+    picker.showModal();
+    void loadChannel();
+}
+
 function openPhotoCopyEditor(mode, source = null, sourceRef = null) {
     if (!state.ready || !state.isUnlocked || document.querySelector(".photoCopyEditor")) return;
     const hypno = mode === "hypno", serverId = getChannelServer(sourceRef?.channelId)?.id || getActiveServer()?.id;
@@ -2329,11 +2435,16 @@ function openPhotoCopyEditor(mode, source = null, sourceRef = null) {
     heading.textContent = hypno ? "Hypno editor" : "Caption editor";
     dialog.setAttribute("aria-label", heading.textContent);
     const close = photoEditorButton("Close", () => dialog.close());
-    header.append(heading, close);
+    const fullscreenButton = photoEditorButton("Full-screen preview", () => setFullscreen(!fullscreen));
+    const headerActions = document.createElement("div");
+    headerActions.className = "photoEditorActions";
+    headerActions.append(fullscreenButton, close);
+    header.append(heading, headerActions);
     body.className = "photoCopyEditorBody";
     status.setAttribute("role", "status");
     canvas.hidden = true;
-    canvas.setAttribute("aria-label", hypno ? "Photo preview and spiral drawing area" : "Photo preview and caption placement area");
+    canvas.setAttribute("aria-label", hypno ? "Photo preview" : "Photo preview and caption placement area");
+    if (!hypno) canvas.classList.add("photoEditorCanvasActive");
     const empty = document.createElement("p");
     empty.textContent = "Choose a background photo.";
     preview.className = "photoCopyPreview";
@@ -2341,19 +2452,35 @@ function openPhotoCopyEditor(mode, source = null, sourceRef = null) {
     body.append(preview, settings);
     dialog.append(header, body, footer, status);
 
-    let background = null, filename = "", loading = false, saving = false, loadId = 0, frame = 0, phase = 0, playing = false, startedAt = 0, destination = null;
-    const backgroundInput = photoEditorField(settings, "Background photo", photoEditorInput("file", "", { accept: "image/*" }));
+    let background = null, backgroundAnimation = null, filename = "", loading = false, saving = false, loadId = 0;
+    let frame = 0, elapsed = 0, playing = false, previousFrameAt = 0, destination = null;
+    let fullscreen = false, normalScrollTop = 0;
+    let pickerChannelId = sourceRef?.channelId || getActiveChannel()?.id;
+    const choosePhoto = photoEditorButton("Choose workspace photo", () => {
+        pause();
+        openPhotoEditorWorkspacePicker(serverId, pickerChannelId, (attachment, channelId) => {
+            pickerChannelId = channelId;
+            void setBackground(attachment);
+        });
+    });
+    choosePhoto.className = "adventurePrimary";
+    const importPhoto = document.createElement("details"), importLabel = document.createElement("summary");
+    importLabel.textContent = "Use a device file";
+    importPhoto.appendChild(importLabel);
+    const backgroundInput = photoEditorField(importPhoto, "Background photo", photoEditorInput("file", "", { accept: "image/*" }));
+    settings.append(choosePhoto, importPhoto);
     const save = photoEditorButton(`Save to #${mode}`, () => void saveCopy());
     const destinationButton = photoEditorButton(`Open #${mode}`, () => {
         if (!destination) return;
         dialog.close();
         void openView("channel", destination.id);
     });
-    destinationButton.hidden = true;
-    footer.append(save, destinationButton);
+    const play = photoEditorButton("Play preview", togglePreview);
+    footer.append(play, save, destinationButton);
 
-    const editor = hypno ? createHypnoPhotoControls(settings, footer, canvas, update) : createCaptionPhotoControls(settings, canvas, update);
-    function paint(target, position, animated) {
+    const editor = hypno ? createHypnoPhotoControls(settings, canvas, update) : createCaptionPhotoControls(settings, canvas, update);
+    const loopDuration = () => editor.loopDuration?.(backgroundAnimation?.duration) || backgroundAnimation?.duration || 1;
+    function paint(target, time, animated, showGuides = false) {
         if (!background || !target) return;
         const { width, height } = target.canvas;
         target.clearRect(0, 0, width, height);
@@ -2361,35 +2488,57 @@ function openPhotoCopyEditor(mode, source = null, sourceRef = null) {
             target.fillStyle = "#14131a";
             target.fillRect(0, 0, width, height);
         }
-        target.drawImage(background, 0, 0, width, height);
-        editor.paint(target, position);
+        const photo = backgroundAnimation ? photoEditorGifFrameAt(backgroundAnimation, time) : background;
+        target.drawImage(photo, 0, 0, width, height);
+        const duration = loopDuration();
+        editor.paint(target, time % duration / duration, time, showGuides);
     }
     function update() {
-        save.disabled = !background || loading || saving || editor.loading() || !editor.hasEdit();
-        settings.disabled = saving;
+        const drawing = Boolean(editor.isDrawing?.()), canPlay = hypno || Boolean(backgroundAnimation);
+        save.disabled = fullscreen || !background || loading || saving || editor.loading() || drawing || !(editor.hasEdit() || (hypno && backgroundAnimation));
+        save.hidden = fullscreen;
+        settings.hidden = fullscreen;
+        settings.disabled = saving || fullscreen;
+        close.hidden = fullscreen;
+        destinationButton.hidden = fullscreen || !destination;
         destinationButton.disabled = saving;
-        paint(context, phase, false);
+        fullscreenButton.hidden = !background;
+        fullscreenButton.disabled = loading || saving || drawing;
+        play.hidden = !canPlay;
+        play.disabled = !background || loading || saving;
+        footer.hidden = fullscreen && !canPlay;
+        paint(context, elapsed, false, !fullscreen);
+    }
+    function setFullscreen(active) {
+        if (active && fullscreenButton.disabled) return;
+        if (active) normalScrollTop = dialog.scrollTop;
+        fullscreen = active;
+        dialog.classList.toggle("photoEditorFullscreen", active);
+        fullscreenButton.textContent = active ? "Exit full screen" : "Full-screen preview";
+        update();
+        fullscreenButton.focus({ preventScroll: true });
+        if (!active) dialog.scrollTop = normalScrollTop;
     }
     function showFrame(now) {
         if (!playing) return;
-        const duration = editor.duration();
-        phase = (Math.max(0, now - startedAt) % duration) / duration;
-        paint(context, phase, false);
+        elapsed = (elapsed + Math.max(0, now - previousFrameAt) * (editor.speed?.() || 1)) % loopDuration();
+        previousFrameAt = now;
+        paint(context, elapsed, false, !fullscreen);
         frame = requestAnimationFrame(showFrame);
     }
     function pause() {
         playing = false;
         cancelAnimationFrame(frame);
-        editor.setPlaying?.(false);
+        play.textContent = "Play preview";
     }
-    editor.onPlay?.(() => {
+    function togglePreview() {
         if (playing) { pause(); return; }
-        if (!background || saving) return;
+        if (play.disabled) return;
         playing = true;
-        startedAt = performance.now() - phase * editor.duration();
-        editor.setPlaying(true);
+        previousFrameAt = performance.now();
+        play.textContent = "Pause preview";
         frame = requestAnimationFrame(showFrame);
-    });
+    }
     async function setBackground(attachment) {
         const id = ++loadId;
         loading = true;
@@ -2399,15 +2548,27 @@ function openPhotoCopyEditor(mode, source = null, sourceRef = null) {
         try {
             const photo = await loadPhotoEditorImage(attachment);
             if (loadId !== id || !dialog.open) return;
+            let animation = null, loadNote = "";
+            if (attachment.type === "image/gif") {
+                try {
+                    const blob = attachment.blob || await (await fetch(attachment.dataUrl)).blob();
+                    const decoded = await decodePhotoEditorGIF(blob);
+                    if (decoded.frames.length > 1) animation = decoded;
+                } catch (error) {
+                    loadNote = "GIF opened as a still image. " + error.message;
+                }
+            }
+            if (loadId !== id || !dialog.open) return;
             background = photo;
+            backgroundAnimation = animation;
             filename = attachment.name || "photo";
             const scale = Math.min(1, 1600 / Math.max(photo.naturalWidth, photo.naturalHeight));
             canvas.width = Math.max(1, Math.round(photo.naturalWidth * scale));
             canvas.height = Math.max(1, Math.round(photo.naturalHeight * scale));
             canvas.hidden = false;
             empty.hidden = true;
-            phase = 0;
-            status.textContent = "";
+            elapsed = 0;
+            status.textContent = loadNote;
         } catch (error) {
             if (loadId === id) status.textContent = error.message;
         } finally {
@@ -2427,12 +2588,9 @@ function openPhotoCopyEditor(mode, source = null, sourceRef = null) {
             update();
             let blob;
             if (editor.saveAnimated()) {
-                const output = document.createElement("canvas");
-                const scale = Math.min(1, 480 / Math.max(canvas.width, canvas.height));
-                output.width = Math.max(1, Math.round(canvas.width * scale));
-                output.height = Math.max(1, Math.round(canvas.height * scale));
-                const target = output.getContext("2d", { willReadFrequently: true });
-                blob = await encodePhotoEditorGIF(target, editor.duration(), (ctx, progress) => paint(ctx, progress, true));
+                const duration = loopDuration();
+                blob = await encodePhotoEditorGIF(canvas.width, canvas.height, duration / editor.speed(),
+                    (target, progress) => paint(target, progress * duration, true));
             } else {
                 blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
             }
@@ -2440,7 +2598,6 @@ function openPhotoCopyEditor(mode, source = null, sourceRef = null) {
             const channel = await savePhotoEditorCopy(serverId, mode, blob, filename, editor.text?.() || "");
             if (channel) {
                 destination = channel;
-                destinationButton.hidden = false;
                 status.textContent = `Saved ${blob.type === "image/gif" ? "GIF" : "PNG"} to #${channel.name}.`;
             } else status.textContent = "The copy could not be saved.";
         } catch (error) {
@@ -2456,11 +2613,15 @@ function openPhotoCopyEditor(mode, source = null, sourceRef = null) {
         const file = backgroundInput.files[0];
         if (file) void setBackground(fileToAttachment(file));
     });
-    dialog.addEventListener("cancel", (event) => { if (saving) event.preventDefault(); });
+    dialog.addEventListener("cancel", (event) => {
+        if (saving || fullscreen) event.preventDefault();
+        if (fullscreen) setFullscreen(false);
+    });
     dialog.addEventListener("close", () => { loadId++; pause(); editor.close?.(); dialog.remove(); });
     document.body.appendChild(dialog);
     dialog.showModal();
-    update();
+    if (editor.initialize) editor.initialize();
+    else update();
     if (source) void setBackground(source);
 }
 
@@ -2566,28 +2727,39 @@ function wrapPhotoCaption(text, context, width) {
     return [...lines, line];
 }
 
-function createHypnoPhotoControls(settings, footer, canvas, update) {
-    const builtIn = photoEditorField(settings, "Built-in spiral", photoEditorInput("checkbox", true));
+function createHypnoPhotoControls(settings, canvas, update) {
+    const pattern = photoEditorField(settings, "Background pattern", document.createElement("select"));
+    pattern.append(new Option("None", "none"), new Option("Classic spiral", "spiral"), new Option("Pinwheel spiral", "pinwheel"),
+        new Option("Vortex spiral", "vortex"), new Option("Pulsing rings", "rings"), new Option("Pulsing diamonds", "diamonds"));
+    const patternOpacity = photoEditorField(settings, "Pattern opacity", photoEditorInput("range", 45, { min: 0, max: 100 }));
     const gif = photoEditorField(settings, "Transparent spiral GIF", photoEditorInput("file", "", { accept: "image/gif,.gif" }));
-    const overlayOpacity = photoEditorField(settings, "Overlay opacity", photoEditorInput("range", 55, { min: 0, max: 100 }));
-    const drawOpacity = photoEditorField(settings, "Drawn spiral opacity", photoEditorInput("range", 80, { min: 0, max: 100 }));
-    const color = photoEditorField(settings, "Spiral color", photoEditorInput("color", "#eac1ff"));
-    const motion = photoEditorField(settings, "Fixation-dot motion effect", photoEditorInput("checkbox", false));
+    const overlayOpacity = photoEditorField(settings, "GIF opacity", photoEditorInput("range", 55, { min: 0, max: 100 }));
+    const drawOpacity = photoEditorField(settings, "Spiral fill opacity", photoEditorInput("range", 100, { min: 0, max: 100 }));
+    const speed = photoEditorInput("range", 100, { min: 50, max: 200, step: 10 });
+    const speedValue = document.createElement("output"), speedControl = document.createElement("span");
+    speedControl.className = "photoEditorSpeed";
+    speedValue.setAttribute("aria-hidden", "true");
+    speedControl.append(speed, speedValue);
+    photoEditorField(settings, "Animation speed", speedControl);
+    const motion = photoEditorField(settings, "Fixation-dot effect", document.createElement("select"));
+    motion.append(new Option("Off", "none"), new Option("Expanding rings", "rings"), new Option("Stripe strobe", "stripes"),
+        new Option("Ring strobe", "ring-strobe"), new Option("Rotating spokes", "spokes"), new Option("Radial pulse", "pulse"));
     const motionOpacity = photoEditorField(settings, "Motion effect opacity", photoEditorInput("range", 45, { min: 0, max: 100 }));
     const format = photoEditorField(settings, "Save format", document.createElement("select"));
     format.append(new Option("Animated GIF", "gif"), new Option("Still PNG", "png"));
-    const layering = document.createElement("p");
-    layering.textContent = "Draw on the photo to place animated spirals along any path.";
-    const fixation = document.createElement("p");
-    fixation.textContent = "Play the preview, look at the center dot for a few seconds, then glance at a still surface.";
-    fixation.hidden = true;
-    const status = document.createElement("p");
+
+    const drawing = document.createElement("p"), fixation = document.createElement("p"), status = document.createElement("p");
+    drawing.textContent = "Draw an outline on the photo. Releasing your finger or mouse fills it with a black-and-white spiral.";
+    fixation.textContent = "Play the preview and look at the dot. To move it, choose Place motion center, then tap or drag on the photo.";
     status.setAttribute("role", "status");
-    let overlay = null, loading = false, version = 0, toggle = () => {}, stroke = null;
-    const strokes = [];
+    let overlay = null, loading = false, version = 0, gesture = null, canvasTool = null;
+    let center = { x: .5, y: .5 };
+    const regions = [];
     const tools = document.createElement("div");
     tools.className = "photoEditorActions";
-    const undo = photoEditorButton("Undo stroke", () => { strokes.pop(); update(); });
+    const draw = photoEditorButton("Enable draw", () => { canvasTool = canvasTool === "draw" ? null : "draw"; refresh(); });
+    const undo = photoEditorButton("Undo fill", () => { regions.pop(); refresh(); });
+    const place = photoEditorButton("Place motion center", () => { canvasTool = canvasTool === "center" ? null : "center"; refresh(); });
     const removeOverlay = photoEditorButton("Remove GIF", () => {
         version++;
         gif.value = "";
@@ -2595,22 +2767,44 @@ function createHypnoPhotoControls(settings, footer, canvas, update) {
         overlay = null;
         status.textContent = "";
         removeOverlay.hidden = true;
-        update();
+        refresh();
     });
-    removeOverlay.hidden = true;
-    tools.append(undo, removeOverlay);
-    const play = photoEditorButton("Play preview", () => toggle());
-    footer.prepend(play);
-    settings.append(tools, layering, fixation, status);
-    settings.addEventListener("input", () => { fixation.hidden = !motion.checked; update(); });
+    settings.insertBefore(drawing, pattern.parentElement);
+    settings.insertBefore(tools, pattern.parentElement);
+    tools.append(draw, undo, place, removeOverlay);
+    settings.append(fixation, status);
+
+    function refresh() {
+        const motionActive = motion.value !== "none";
+        if (!motionActive && canvasTool === "center") canvasTool = null;
+        const drawingEnabled = canvasTool === "draw", placingCenter = canvasTool === "center";
+        draw.setAttribute("aria-pressed", String(drawingEnabled));
+        draw.disabled = place.disabled = Boolean(gesture);
+        drawing.hidden = !drawingEnabled;
+        place.hidden = !motionActive;
+        place.setAttribute("aria-pressed", String(placingCenter));
+        canvas.classList.toggle("photoEditorCanvasActive", Boolean(canvasTool));
+        canvas.setAttribute("aria-label", drawingEnabled ? "Photo preview. Draw an outline to fill the area with a spiral."
+            : placingCenter ? "Photo preview. Tap or use the arrow keys to move the fixation dot." : "Photo preview");
+        undo.disabled = !regions.length || Boolean(gesture);
+        removeOverlay.hidden = !loading && !overlay && !gif.value;
+        fixation.hidden = !motionActive;
+        patternOpacity.disabled = pattern.value === "none";
+        motionOpacity.disabled = !motionActive;
+        const speedText = `${Number(speed.value) / 100}×`;
+        speedValue.textContent = speedText;
+        speed.setAttribute("aria-valuetext", speedText);
+        update();
+    }
+
+    settings.addEventListener("input", refresh);
     gif.addEventListener("change", async () => {
         const file = gif.files[0];
         if (!file) return;
         const request = ++version;
         loading = true;
-        removeOverlay.hidden = false;
         status.textContent = "Reading the GIF…";
-        update();
+        refresh();
         try {
             const decoded = await decodePhotoEditorGIF(file);
             if (version !== request) return;
@@ -2619,116 +2813,264 @@ function createHypnoPhotoControls(settings, footer, canvas, update) {
         } catch (error) {
             if (version === request) status.textContent = error.message;
         } finally {
-            if (version === request) { loading = false; update(); }
+            if (version === request) { loading = false; refresh(); }
         }
     });
+
+    canvas.tabIndex = 0;
     canvas.addEventListener("pointerdown", (event) => {
-        if (settings.disabled || stroke) return;
-        stroke = { id: event.pointerId, points: [photoEditorPoint(canvas, event)] };
-        strokes.push(stroke.points);
-        if (canvas.hasPointerCapture && event.isTrusted) canvas.setPointerCapture(event.pointerId);
-        update();
+        if (!canvasTool || settings.disabled || gesture || event.button !== 0) return;
+        const point = photoEditorPoint(canvas, event);
+        gesture = { id: event.pointerId, placeCenter: canvasTool === "center", points: [point] };
+        if (gesture.placeCenter) center = point;
+        if (event.isTrusted) canvas.setPointerCapture(event.pointerId);
+        refresh();
     });
     canvas.addEventListener("pointermove", (event) => {
-        if (settings.disabled || stroke?.id !== event.pointerId) return;
-        const point = photoEditorPoint(canvas, event), previous = stroke.points.at(-1);
-        if (Math.hypot(point.x - previous.x, point.y - previous.y) < .005) return;
-        stroke.points.push(point);
-        update();
+        if (gesture?.id !== event.pointerId) return;
+        const point = photoEditorPoint(canvas, event);
+        if (gesture.placeCenter) center = point;
+        else {
+            const previous = gesture.points.at(-1);
+            if (Math.hypot(point.x - previous.x, point.y - previous.y) < .003) return;
+            gesture.points.push(point);
+        }
+        refresh();
     });
-    const finish = (event) => { if (stroke?.id === event.pointerId) stroke = null; };
-    canvas.addEventListener("pointerup", finish);
-    canvas.addEventListener("pointercancel", finish);
+    canvas.addEventListener("pointerup", (event) => {
+        if (gesture?.id !== event.pointerId) return;
+        const end = photoEditorPoint(canvas, event);
+        if (gesture.placeCenter) center = end;
+        else {
+            const region = createPhotoEditorSpiralRegion([...gesture.points, end]);
+            if (region) regions.push(region);
+        }
+        gesture = null;
+        refresh();
+    });
+    const cancelGesture = (event) => {
+        if (gesture?.id !== event.pointerId) return;
+        gesture = null;
+        refresh();
+    };
+    canvas.addEventListener("pointercancel", cancelGesture);
+    canvas.addEventListener("lostpointercapture", cancelGesture);
+    canvas.addEventListener("keydown", (event) => {
+        if (canvasTool !== "center" || settings.disabled) return;
+        const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+        if (!direction) return;
+        event.preventDefault();
+        const [x, y] = direction;
+        center.x = Math.max(0, Math.min(1, center.x + x * .02));
+        center.y = Math.max(0, Math.min(1, center.y + y * .02));
+        refresh();
+    });
+
     return {
+        initialize: refresh,
         loading: () => loading,
         close: () => { version++; },
-        duration: () => overlay ? Math.max(1200, Math.min(8000, overlay.duration)) : 4000,
-        onPlay: (callback) => { toggle = callback; },
-        setPlaying: (active) => { play.textContent = active ? "Pause preview" : "Play preview"; },
-        hasEdit: () => Boolean(overlay || builtIn.checked || strokes.length || motion.checked),
+        speed: () => Number(speed.value) / 100,
+        loopDuration(backgroundDuration) {
+            const duration = backgroundDuration || overlay?.duration;
+            const procedural = pattern.value !== "none" || regions.length || motion.value !== "none";
+            if (!duration) return 6000;
+            return procedural ? duration * Math.max(1, Math.ceil(6000 / duration)) : duration;
+        },
+        isDrawing: () => Boolean(gesture),
+        hasEdit: () => Boolean(overlay || pattern.value !== "none" || regions.length || motion.value !== "none"),
         saveAnimated: () => format.value === "gif",
-        paint(context, phase) {
-            const { width, height } = context.canvas, unit = Math.min(width, height);
-            if (overlay || builtIn.checked) {
+        paint(context, phase, elapsed, showGuides) {
+            const { width, height } = context.canvas, radius = Math.hypot(width, height) / 2 + 1;
+            if (pattern.value !== "none") {
                 context.save();
-                context.globalAlpha = Number(overlayOpacity.value) / 100;
-                if (overlay) {
-                    const scale = Math.min(width / overlay.width, height / overlay.height);
-                    const w = overlay.width * scale, h = overlay.height * scale;
-                    const frame = overlay.frames.find((item) => phase * overlay.duration < item.end) || overlay.frames.at(-1);
-                    context.drawImage(frame.canvas, (width - w) / 2, (height - h) / 2, w, h);
-                } else paintPhotoEditorSpiral(context, width / 2, height / 2, unit * .46, 4, phase, color.value);
+                context.globalAlpha = Number(patternOpacity.value) / 100;
+                if (pattern.value === "rings" || pattern.value === "diamonds") {
+                    paintPhotoEditorPulsingPattern(context, width / 2, height / 2, radius, phase, pattern.value);
+                } else paintPhotoEditorSpiralPattern(context, width / 2, height / 2, radius, phase, pattern.value);
                 context.restore();
             }
-            if (motion.checked) paintPhotoEditorMotion(context, phase, Number(motionOpacity.value) / 100);
-            context.save();
-            context.globalAlpha = Number(drawOpacity.value) / 100;
-            for (const points of strokes) paintPhotoEditorStroke(context, points, phase, color.value);
-            context.restore();
+            if (overlay) {
+                context.save();
+                context.globalAlpha = Number(overlayOpacity.value) / 100;
+                const scale = Math.min(width / overlay.width, height / overlay.height);
+                const w = overlay.width * scale, h = overlay.height * scale;
+                context.drawImage(photoEditorGifFrameAt(overlay, elapsed), (width - w) / 2, (height - h) / 2, w, h);
+                context.restore();
+            }
+            for (const region of regions) paintPhotoEditorSpiralRegion(context, region, phase, Number(drawOpacity.value) / 100);
+            if (motion.value !== "none") paintPhotoEditorMotion(context, center, phase, Number(motionOpacity.value) / 100, motion.value);
+            if (showGuides && gesture && !gesture.placeCenter) paintPhotoEditorOutline(context, gesture.points);
         }
     };
 }
 
-function paintPhotoEditorSpiral(context, x, y, radius, turns, phase, color) {
-    context.save();
-    context.translate(x, y);
-    context.rotate(phase * 2 * Math.PI);
-    context.beginPath();
-    for (let step = 0; step <= 120; step++) {
-        const progress = step / 120, angle = progress * turns * 2 * Math.PI, ring = progress * radius;
-        context.lineTo(Math.cos(angle) * ring, Math.sin(angle) * ring);
+function createPhotoEditorSpiralRegion(points) {
+    if (points.length < 4) return null;
+    const path = new Path2D();
+    path.moveTo(points[0].x, points[0].y);
+    let left = 1, top = 1, right = 0, bottom = 0;
+    for (const { x, y } of points) {
+        path.lineTo(x, y);
+        left = Math.min(left, x);
+        top = Math.min(top, y);
+        right = Math.max(right, x);
+        bottom = Math.max(bottom, y);
     }
-    context.strokeStyle = color;
-    context.lineWidth = Math.max(1, radius / 21);
-    context.lineCap = "round";
-    context.stroke();
-    context.restore();
+    if (right - left < .01 || bottom - top < .01) return null;
+    path.closePath();
+    return { path, left, top, right, bottom };
 }
 
-function paintPhotoEditorStroke(context, points, phase, color) {
+function paintPhotoEditorOutline(context, points) {
     const { width, height } = context.canvas;
-    const radius = Math.max(3, Math.min(width, height) * .035);
     context.save();
-    context.strokeStyle = color;
-    context.lineWidth = Math.max(1, radius / 5);
-    context.lineCap = "round";
-    const dash = radius / 2;
-    context.setLineDash([dash, dash]);
-    context.lineDashOffset = -phase * dash * 4;
     context.beginPath();
     for (const point of points) context.lineTo(point.x * width, point.y * height);
+    context.lineWidth = Math.max(2, Math.min(width, height) / 180);
+    context.strokeStyle = "#111";
     context.stroke();
-    context.setLineDash([]);
-    let previous = null;
-    for (const point of points) {
-        if (previous && Math.hypot((point.x - previous.x) * width, (point.y - previous.y) * height) < radius * 1.9) continue;
-        paintPhotoEditorSpiral(context, point.x * width, point.y * height, radius, 2, phase, color);
-        previous = point;
-    }
+    context.setLineDash([context.lineWidth * 2, context.lineWidth * 2]);
+    context.strokeStyle = "#fff";
+    context.stroke();
     context.restore();
 }
 
-function paintPhotoEditorMotion(context, phase, opacity) {
+function paintPhotoEditorSpiralRegion(context, region, phase, opacity) {
     const { width, height } = context.canvas;
-    const centerX = width / 2, centerY = height / 2, spacing = Math.min(width, height) / 12;
+    const x = (region.left + region.right) * width / 2, y = (region.top + region.bottom) * height / 2;
+    const radius = Math.hypot((region.right - region.left) * width, (region.bottom - region.top) * height) / 2 + 1;
     context.save();
+    context.scale(width, height);
+    context.clip(region.path, "evenodd");
+    context.scale(1 / width, 1 / height);
     context.globalAlpha = opacity;
+    paintPhotoEditorSpiralPattern(context, x, y, radius, phase, "spiral");
+    context.restore();
+}
+
+const photoEditorSpiralPaths = new Map();
+function getPhotoEditorSpiralPaths(style) {
+    if (photoEditorSpiralPaths.has(style)) return photoEditorSpiralPaths.get(style);
+    const turn = Math.PI * 2, arms = style === "pinwheel" ? 4 : 2, half = Math.PI / arms;
+    const twist = (r) => turn * (style === "vortex" ? 2.15 * Math.log1p(7 * r) / Math.log(8) : r * (style === "pinwheel" ? .7 : 1.65));
+    const white = new Path2D(), black = new Path2D();
+    for (let arm = 0; arm < arms; arm++) {
+        const angle = turn * arm / arms;
+        white.moveTo(0, 0);
+        for (let step = 1; step <= 128; step++) {
+            const r = step / 128, edge = angle + twist(r);
+            white.lineTo(Math.cos(edge) * r, Math.sin(edge) * r);
+        }
+        white.arc(0, 0, 1, angle + twist(1), angle + twist(1) + half);
+        for (let step = 127; step >= 0; step--) {
+            const r = step / 128, edge = angle + twist(r) + half;
+            white.lineTo(Math.cos(edge) * r, Math.sin(edge) * r);
+        }
+        white.closePath();
+    }
+    black.arc(0, 0, 1, 0, turn);
+    black.addPath(white);
+    const paths = { white, black, arms };
+    photoEditorSpiralPaths.set(style, paths);
+    return paths;
+}
+
+function paintPhotoEditorSpiralPattern(context, x, y, radius, phase, style) {
+    const { white, black, arms } = getPhotoEditorSpiralPaths(style);
+    context.save();
+    context.translate(x, y);
+    context.scale(radius, radius);
+    context.rotate(phase * Math.PI * 2 / arms);
+    context.fillStyle = "#000";
+    context.fill(black, "evenodd");
+    context.fillStyle = "#fff";
+    context.fill(white);
+    context.restore();
+}
+
+function paintPhotoEditorPulsingPattern(context, x, y, radius, phase, style) {
+    const pulse = 1 + .13 * Math.sin(phase * Math.PI * 2);
+    const unit = radius * pulse / (style === "diamonds" ? 8 : 11);
+    const white = new Path2D(), black = new Path2D();
+    const addContour = (size) => {
+        white.moveTo(x + size, y);
+        if (style === "diamonds") {
+            white.lineTo(x, y + size);
+            white.lineTo(x - size, y);
+            white.lineTo(x, y - size);
+        } else white.arc(x, y, size, 0, Math.PI * 2);
+        white.closePath();
+    };
+    for (let band = 0; band < 8; band++) {
+        addContour((band * 2 + 1) * unit);
+        if (band) addContour(band * 2 * unit);
+    }
+    black.rect(x - radius * 3, y - radius * 3, radius * 6, radius * 6);
+    black.addPath(white);
+    context.fillStyle = "#000";
+    context.fill(black, "evenodd");
+    context.fillStyle = "#fff";
+    context.fill(white, "evenodd");
+}
+
+function paintPhotoEditorMotion(context, center, phase, opacity, style) {
+    const { width, height } = context.canvas, spacing = Math.min(width, height) / 12;
+    const x = center.x * width, y = center.y * height, reach = Math.hypot(width, height);
+    const turn = Math.PI * 2;
+    context.save();
+    context.translate(x, y);
+    const strobe = style === "stripes" || style === "ring-strobe";
+    const beat = .15 + .85 * Math.max(0, Math.cos(phase * turn * 3)) ** 6;
+    context.globalAlpha = opacity * (strobe ? beat : 1);
     context.strokeStyle = "#140b24";
-    context.lineWidth = spacing * .38;
-    for (let index = 0; index <= Math.ceil(Math.hypot(centerX, centerY) / spacing); index++) {
-        context.beginPath();
-        context.arc(centerX, centerY, spacing * (index + phase), 0, Math.PI * 2);
-        context.stroke();
+    context.fillStyle = "#140b24";
+    if (style === "stripes") {
+        const pulse = .38 + .18 * Math.sin(phase * turn);
+        context.rotate(Math.PI / 4);
+        for (let offset = -reach; offset < reach; offset += spacing) {
+            context.fillRect(offset, -reach, spacing * pulse, reach * 2);
+        }
+        context.rotate(-Math.PI / 4);
+    } else if (style === "spokes") {
+        context.rotate(phase * turn / 10);
+        for (let spoke = 0; spoke < 10; spoke++) {
+            const angle = spoke * turn / 10;
+            context.beginPath();
+            context.moveTo(0, 0);
+            context.arc(0, 0, reach, angle, angle + turn / 22);
+            context.closePath();
+            context.fill();
+        }
+        context.rotate(-phase * turn / 10);
+    } else if (style === "pulse") {
+        const pulse = Math.max(0, Math.cos(phase * turn * 2)) ** 4;
+        const glow = context.createRadialGradient(0, 0, 0, 0, 0, spacing * (2 + pulse * 4));
+        glow.addColorStop(0, `rgba(255, 255, 255, ${.2 + pulse * .65})`);
+        glow.addColorStop(1, "rgba(255, 255, 255, 0)");
+        context.fillStyle = glow;
+        context.fillRect(-spacing * 6, -spacing * 6, spacing * 12, spacing * 12);
+    } else {
+        context.lineWidth = spacing * .38;
+        for (let index = 0; index <= Math.ceil(reach / spacing); index++) {
+            context.beginPath();
+            context.arc(0, 0, spacing * (index + phase), 0, turn);
+            context.stroke();
+        }
     }
     context.globalAlpha = 1;
     context.beginPath();
-    context.arc(centerX, centerY, Math.max(2, spacing * .08), 0, Math.PI * 2);
-    context.strokeStyle = "#16131b";
+    context.arc(0, 0, Math.max(3, spacing * .1), 0, turn);
     context.lineWidth = 2;
-    context.fillStyle = "#ffffff";
+    context.fillStyle = "#fff";
     context.fill();
     context.stroke();
     context.restore();
+}
+
+function photoEditorGifFrameAt(animation, elapsed) {
+    const time = elapsed % animation.duration;
+    return (animation.frames.find(({ end }) => time < end) || animation.frames.at(-1)).canvas;
 }
 
 function decodePhotoEditorGifIndices(data, minimumBits, length) {
@@ -2821,7 +3163,9 @@ async function decodePhotoEditorGIF(file) {
     source.width = width;
     source.height = height;
     const context = source.getContext("2d", { willReadFrequently: true }), tileContext = tile.getContext("2d");
-    const scale = Math.min(1, 384 / Math.max(width, height));
+    const scale = Math.min(1, 600 / Math.max(width, height));
+    const storedWidth = Math.max(1, Math.round(width * scale)), storedHeight = Math.max(1, Math.round(height * scale));
+    const maxStoredFrames = Math.min(144, Math.max(8, Math.floor(13_000_000 / (storedWidth * storedHeight))));
     const frames = [];
     let duration = 0, frameIndex = 0, sampleEvery = 1, decodedPixels = 0;
     let disposal = 0, delay = 100, transparent = -1;
@@ -2878,11 +3222,11 @@ async function decodePhotoEditorGIF(file) {
         duration += delay;
         if (frameIndex % sampleEvery === 0) {
             const frame = document.createElement("canvas");
-            frame.width = Math.max(1, Math.round(width * scale));
-            frame.height = Math.max(1, Math.round(height * scale));
+            frame.width = storedWidth;
+            frame.height = storedHeight;
             frame.getContext("2d").drawImage(source, 0, 0, frame.width, frame.height);
             frames.push({ canvas: frame, end: duration });
-            if (frames.length > 72) {
+            if (frames.length > maxStoredFrames) {
                 for (let index = 1; index < frames.length; index += 2) frames[index - 1].end = frames[index].end;
                 const sampled = frames.filter((_, index) => index % 2 === 0);
                 frames.splice(0, frames.length, ...sampled);
@@ -2912,26 +3256,122 @@ function photoEditorGifWord(value) {
     return [value & 255, (value >> 8) & 255];
 }
 
-function encodePhotoEditorGifFrame(pixels) {
-    // Keep codes at nine bits by clearing before the decoder's dictionary grows.
-    const pixelCount = pixels.length / 4, interval = 240;
-    const bytes = new Uint8Array(Math.ceil((pixelCount + Math.ceil(pixelCount / interval) + 1) * 9 / 8));
-    let accumulator = 0, bits = 0, length = 0;
+function photoEditorGifColorKey(red, green, blue) {
+    return ((red >> 3) << 10) | ((green >> 3) << 5) | (blue >> 3);
+}
+
+function createPhotoEditorGifPalette(context, draw) {
+    const { width, height } = context.canvas;
+    const histogram = new Map();
+    for (let frame = 0; frame < 8; frame++) {
+        draw(context, frame / 8);
+        const pixels = context.getImageData(0, 0, width, height).data;
+        const step = Math.max(1, Math.floor(Math.sqrt(width * height / 8000)));
+        for (let y = 0; y < height; y += step) {
+            for (let x = frame % step; x < width; x += step) {
+                const offset = (y * width + x) * 4;
+                const red = pixels[offset], green = pixels[offset + 1], blue = pixels[offset + 2];
+                const key = photoEditorGifColorKey(red, green, blue);
+                if (key === 0 || key === 32767) continue;
+                const entry = histogram.get(key) || { count: 0, totals: [0, 0, 0] };
+                entry.count++;
+                entry.totals[0] += red;
+                entry.totals[1] += green;
+                entry.totals[2] += blue;
+                histogram.set(key, entry);
+            }
+        }
+    }
+    const describe = (entries) => {
+        const high = [0, 0, 0], low = [255, 255, 255], totals = [0, 0, 0];
+        let count = 0;
+        for (const item of entries) {
+            count += item.count;
+            for (let channel = 0; channel < 3; channel++) {
+                const value = item.totals[channel] / item.count;
+                high[channel] = Math.max(high[channel], value);
+                low[channel] = Math.min(low[channel], value);
+                totals[channel] += item.totals[channel];
+            }
+        }
+        const spans = high.map((value, channel) => value - low[channel]);
+        const axis = spans.indexOf(Math.max(...spans));
+        return { entries, count, totals, axis, score: entries.length > 1 ? spans[axis] * Math.sqrt(count) : 0 };
+    };
+    const boxes = histogram.size ? [describe([...histogram.values()])] : [];
+    while (boxes.length < 254) {
+        const box = boxes.reduce((best, item) => !best || item.score > best.score ? item : best, null);
+        if (!box?.score) break;
+        const { axis, entries } = box;
+        entries.sort((a, b) => a.totals[axis] / a.count - b.totals[axis] / b.count);
+        let split = 0, weight = 0;
+        while (split < entries.length - 1 && weight < box.count / 2) weight += entries[split++].count;
+        boxes.splice(boxes.indexOf(box), 1, describe(entries.slice(0, split)), describe(entries.slice(split)));
+    }
+
+    const colors = [[0, 0, 0], [255, 255, 255], ...boxes.map(({ count, totals }) => totals.map((value) => Math.round(value / count)))];
+    const palette = new Uint8Array(256 * 3);
+    colors.forEach((color, index) => palette.set(color, index * 3));
+    const nearest = new Int16Array(32768).fill(-1);
+    nearest[0] = 0;
+    nearest[32767] = 1;
+    const mapPixel = (red, green, blue) => {
+        const key = photoEditorGifColorKey(red, green, blue);
+        if (nearest[key] >= 0) return nearest[key];
+        const sample = histogram.get(key);
+        const target = sample ? sample.totals.map((total) => total / sample.count)
+            : [((key >> 10) & 31) * 8 + 4, ((key >> 5) & 31) * 8 + 4, (key & 31) * 8 + 4];
+        let result = 0, distance = Infinity;
+        for (let index = 0; index < colors.length; index++) {
+            const color = colors[index];
+            const error = (target[0] - color[0]) ** 2 + 1.3 * (target[1] - color[1]) ** 2 + (target[2] - color[2]) ** 2;
+            if (error < distance) { distance = error; result = index; }
+        }
+        nearest[key] = result;
+        return result;
+    };
+    return { palette, mapPixel };
+}
+
+function encodePhotoEditorGifFrame(pixels, mapPixel) {
+    const clear = 256, end = 257, dictionary = new Map();
+    const bytes = new Uint8Array(Math.ceil((pixels.length / 4 * 1.002 + 4) * 12 / 8));
+    let width = 9, next = end + 1, accumulator = 0, bits = 0, length = 0;
     const emit = (code) => {
         accumulator |= code << bits;
-        bits += 9;
+        bits += width;
         while (bits >= 8) {
             bytes[length++] = accumulator & 255;
             accumulator >>>= 8;
             bits -= 8;
         }
     };
-    for (let index = 0; index < pixelCount; index++) {
-        if (index % interval === 0) emit(256);
-        const offset = index * 4;
-        emit((pixels[offset] & 224) | ((pixels[offset + 1] & 224) >> 3) | (pixels[offset + 2] >> 6));
+    emit(clear);
+    let prefix = mapPixel(pixels[0], pixels[1], pixels[2]);
+    for (let offset = 4; offset < pixels.length; offset += 4) {
+        const color = mapPixel(pixels[offset], pixels[offset + 1], pixels[offset + 2]);
+        const key = (prefix << 8) | color;
+        const match = dictionary.get(key);
+        if (match !== undefined) {
+            prefix = match;
+            continue;
+        }
+        emit(prefix);
+        if (next < 4096) {
+            // The decoder adds each entry after reading the following code.
+            if (next === (1 << width)) width++;
+            dictionary.set(key, next++);
+        } else {
+            emit(clear);
+            dictionary.clear();
+            width = 9;
+            next = end + 1;
+        }
+        prefix = color;
     }
-    emit(257);
+    emit(prefix);
+    if (width < 12 && next === (1 << width)) width++;
+    emit(end);
     if (bits) bytes[length++] = accumulator & 255;
     const blocks = new Uint8Array(length + Math.ceil(length / 255) + 1);
     let input = 0, output = 0;
@@ -2945,30 +3385,41 @@ function encodePhotoEditorGifFrame(pixels) {
     return blocks;
 }
 
-async function encodePhotoEditorGIF(context, duration, draw) {
-    const { width, height } = context.canvas;
-    const header = Uint8Array.of(71, 73, 70, 56, 57, 97, ...photoEditorGifWord(width), ...photoEditorGifWord(height), 247, 0, 0);
-    const palette = new Uint8Array(256 * 3);
-    for (let index = 0; index < 256; index++) {
-        palette[index * 3] = Math.round((index >> 5) * 255 / 7);
-        palette[index * 3 + 1] = Math.round(((index >> 2) & 7) * 255 / 7);
-        palette[index * 3 + 2] = (index & 3) * 85;
-    }
+async function encodePhotoEditorGIF(sourceWidth, sourceHeight, duration, draw) {
+    const count = Math.max(1, Math.min(360, Math.round(duration * .024)));
+    const totalDelay = Math.max(count * 2, Math.round(duration / 10));
+    if (totalDelay / count > 65535) throw new Error("This GIF is too long to export.");
+    const output = document.createElement("canvas");
+    const context = output.getContext("2d", { willReadFrequently: true });
+    const scale = Math.min(1, 960 / Math.max(sourceWidth, sourceHeight), Math.sqrt(65_000_000 / (sourceWidth * sourceHeight * count)));
     const loop = Uint8Array.of(33, 255, 11, 78, 69, 84, 83, 67, 65, 80, 69, 50, 46, 48, 3, 1, 0, 0, 0);
-    const parts = [header, palette, loop];
-    // Fit the export under the workspace's upload-size limit even for long overlays.
-    const maxFrames = Math.floor(22_000_000 / (width * height * 1.15));
-    const count = Math.max(2, Math.min(Math.round(duration * .012), maxFrames));
-    const delay = Math.max(2, Math.round(duration / count / 10));
-    for (let index = 0; index < count; index++) {
-        draw(context, index / count);
-        parts.push(Uint8Array.of(33, 249, 4, 4, ...photoEditorGifWord(delay), 0, 0));
-        parts.push(Uint8Array.of(44, 0, 0, 0, 0, ...photoEditorGifWord(width), ...photoEditorGifWord(height), 0, 8));
-        parts.push(encodePhotoEditorGifFrame(context.getImageData(0, 0, width, height).data));
-        if (index % 4 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+
+    for (const fit of [1, .75, .55]) {
+        const width = Math.max(1, Math.round(sourceWidth * scale * fit)), height = Math.max(1, Math.round(sourceHeight * scale * fit));
+        output.width = width;
+        output.height = height;
+        const header = Uint8Array.of(71, 73, 70, 56, 57, 97, ...photoEditorGifWord(width), ...photoEditorGifWord(height), 247, 0, 0);
+        const { palette, mapPixel } = createPhotoEditorGifPalette(context, draw);
+        const parts = [header, palette, loop];
+        let bytes = header.length + palette.length + loop.length + 1, previousTime = 0;
+        for (let index = 0; index < count; index++) {
+            draw(context, previousTime / totalDelay);
+            const time = Math.round((index + 1) * totalDelay / count);
+            const control = Uint8Array.of(33, 249, 4, 4, ...photoEditorGifWord(time - previousTime), 0, 0);
+            const descriptor = Uint8Array.of(44, 0, 0, 0, 0, ...photoEditorGifWord(width), ...photoEditorGifWord(height), 0, 8);
+            const frame = encodePhotoEditorGifFrame(context.getImageData(0, 0, width, height).data, mapPixel);
+            bytes += control.length + descriptor.length + frame.length;
+            if (bytes > MAX_LOCAL_IMAGE_BYTES) break;
+            parts.push(control, descriptor, frame);
+            previousTime = time;
+            if (index % 4 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        if (bytes <= MAX_LOCAL_IMAGE_BYTES) {
+            parts.push(Uint8Array.of(59));
+            return new Blob(parts, { type: "image/gif" });
+        }
     }
-    parts.push(Uint8Array.of(59));
-    return new Blob(parts, { type: "image/gif" });
+    throw new Error("This GIF is over 25 MB. Try a shorter overlay or save a still PNG.");
 }
 
 async function getOrCreateCensoredChannel(sourceChannelId) {
