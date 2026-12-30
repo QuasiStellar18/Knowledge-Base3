@@ -8865,3 +8865,30 @@ body.activityViewOpen #mobileQuickActions {grid-template-columns:repeat(2,minmax
 @media(max-width:600px) {
     .discoveryStage > button img {max-height:40dvh;}
 }
+
+.oddCouple {
+    max-width: 54rem;
+    margin: 0 auto;
+    padding: clamp(12px, 3vw, 28px);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+}
+.oddCouple > :not(label):not(span) { grid-column: 1 / -1; }
+.oddCouple h3, .oddCouple p, .oddCouple figure { margin: 0; }
+.oddCouplePair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.oddCouplePair img { display: block; width: 100%; height: clamp(130px, 32vh, 310px); object-fit: contain; background: #18191c; border-radius: 8px; }
+.oddCouplePair figcaption { margin-top: 6px; overflow-wrap: anywhere; }
+.oddCouple > span { font-variant-numeric: tabular-nums; }
+.oddCouple textarea { width: 100%; box-sizing: border-box; padding: 10px; font: inherit; }
+.oddCoupleActions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.staminaMeters {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 10px;
+    margin: 12px 0;
+}
+.staminaMeters label { display: grid; gap: 4px; }
+.staminaMeters progress { width: 100%; accent-color: #dfa649; }
