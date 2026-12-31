@@ -8884,11 +8884,46 @@ body.activityViewOpen #mobileQuickActions {grid-template-columns:repeat(2,minmax
 .oddCouple textarea { width: 100%; box-sizing: border-box; padding: 10px; font: inherit; }
 .oddCoupleActions { display: flex; flex-wrap: wrap; gap: 8px; }
 
-.staminaMeters {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-    gap: 10px;
-    margin: 12px 0;
+.auctionStaminaMeter { width: 100%; height: 7px; accent-color: #dfa649; }
+.staminaBidLog { margin: 4px 0; padding-inline-start: 22px; }
+
+body.heartZoneChecksActive::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    pointer-events: none;
+    border: 2px solid;
+    border-image: linear-gradient(135deg, #ffc16b, #d95632a8 30%, #a32c333b 50%, #d95632a8 70%, #ffc16b) 1;
+    box-shadow: inset 0 0 10px #ee653733;
 }
-.staminaMeters label { display: grid; gap: 4px; }
-.staminaMeters progress { width: 100%; accent-color: #dfa649; }
+
+.oddCouplePrevious { display: grid; gap: 6px; }
+.oddCouplePrevious select { max-width: 100%; min-height: 38px; }
+
+.staminaWinReveal[open] { justify-content: space-between; }
+.staminaWinReveal > img { flex: 1 1 auto; height: auto; max-height: 70dvh; }
+.staminaWinReveal > img[hidden] { display: none; }
+.staminaWinNumber { display: block; font-size: clamp(2rem, 8vw, 4.5rem); line-height: 1; font-variant-numeric: tabular-nums; }
+.staminaWinReveal footer { width: min(100%, 35rem); margin-top: auto; padding-bottom: env(safe-area-inset-bottom); }
+.staminaWinReveal footer p { margin: 4px 0; }
+.staminaWinReveal footer button { width: 100%; }
+
+.staminaReceipt { display: block; margin-top: 4px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.curatorAuctionCards.blindAuctionPhoto { align-items: stretch; min-height: 0; }
+.curatorAuctionCard {
+    display: grid;
+    align-content: start;
+    gap: 8px;
+    min-width: 0;
+    padding: clamp(9px, 2vw, 16px);
+    border: 1px solid #b47d73;
+    border-radius: 10px;
+    background: #31212b;
+    color: #fff0dc;
+    overflow-wrap: anywhere;
+}
+.curatorAuctionCard p, .curatorAuctionCard ul { margin: 0; }
+.curatorAuctionCard ul { padding-inline-start: 16px; }
+.curatorAuctionCard button { min-height: 44px; }
