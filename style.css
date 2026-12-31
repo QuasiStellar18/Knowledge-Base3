@@ -8867,22 +8867,92 @@ body.activityViewOpen #mobileQuickActions {grid-template-columns:repeat(2,minmax
 }
 
 .oddCouple {
-    max-width: 54rem;
+    width: min(100%, 66rem);
     margin: 0 auto;
-    padding: clamp(12px, 3vw, 28px);
+    padding: clamp(10px, 2vw, 24px);
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
+    gap: clamp(12px, 2vw, 20px);
+}
+.oddCouple h3 {
+    margin: 0;
+    font-size: clamp(1.4rem, 3vw, 2.2rem);
+    line-height: 1.15;
+    letter-spacing: -.025em;
+}
+.oddCouple h3:focus-visible { outline: none; }
+.oddCoupleStart, .oddCoupleComposer {
+    padding: clamp(14px, 2.5vw, 24px);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--panel-bg);
+    display: grid;
+    gap: 14px;
+}
+.oddCoupleStart { justify-items: start; border-top: 3px solid var(--pin); }
+.oddCoupleStart p, .oddCoupleStatus { margin: 0; color: var(--muted); }
+.oddCoupleStatus:empty { display: none; }
+.oddCouplePair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: clamp(8px, 2vw, 18px);
+}
+.oddCouplePair figure {
+    min-width: 0;
+    margin: 0;
+    padding: 5px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--panel-bg);
+}
+.oddCouplePair button.oddCouplePhoto {
+    display: block;
+    width: 100%;
+    padding: 0;
+    overflow: hidden;
+    border: 0;
+    border-radius: 10px;
+    background: var(--server-bg);
+    cursor: zoom-in;
+}
+.oddCouplePair img {
+    display: block;
+    width: 100%;
+    height: clamp(156px, 43dvh, 420px);
+    object-fit: contain;
+}
+.oddCouplePair figcaption {
+    padding: 8px 6px 4px;
+    color: var(--muted);
+    font-size: .875rem;
+    overflow-wrap: anywhere;
+}
+.oddCoupleFields {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
     gap: 12px;
 }
-.oddCouple > :not(label):not(span) { grid-column: 1 / -1; }
-.oddCouple h3, .oddCouple p, .oddCouple figure { margin: 0; }
-.oddCouplePair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.oddCouplePair img { display: block; width: 100%; height: clamp(130px, 32vh, 310px); object-fit: contain; background: #18191c; border-radius: 8px; }
-.oddCouplePair figcaption { margin-top: 6px; overflow-wrap: anywhere; }
-.oddCouple > span { font-variant-numeric: tabular-nums; }
-.oddCouple textarea { width: 100%; box-sizing: border-box; padding: 10px; font: inherit; }
+.oddCoupleFields label:only-child { grid-column: 1 / -1; }
+.oddCoupleFields label { display: grid; gap: 5px; min-width: 0; font-size: .875rem; font-weight: 650; }
+.oddCoupleFields :is(input, select) {
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--chat-bg);
+    color: var(--text);
+    font: inherit;
+    font-size: 16px;
+}
+.oddCoupleInputInactive { opacity: .65; }
 .oddCoupleActions { display: flex; flex-wrap: wrap; gap: 8px; }
+.oddCoupleActions button, .oddCoupleStart button { min-height: 44px; }
+@media (max-width: 640px) {
+    .oddCouplePair img { height: clamp(120px, 28dvh, 270px); }
+    .oddCoupleFields { grid-template-columns: minmax(0, 1fr); }
+}
 
 .auctionStaminaMeter { width: 100%; height: 7px; accent-color: #dfa649; }
 .staminaBidLog { margin: 4px 0; padding-inline-start: 22px; }
@@ -8898,8 +8968,6 @@ body.heartZoneChecksActive::after {
     box-shadow: inset 0 0 10px #ee653733;
 }
 
-.oddCouplePrevious { display: grid; gap: 6px; }
-.oddCouplePrevious select { max-width: 100%; min-height: 38px; }
 
 .staminaWinReveal[open] { justify-content: space-between; }
 .staminaWinReveal > img { flex: 1 1 auto; height: auto; max-height: 70dvh; }
