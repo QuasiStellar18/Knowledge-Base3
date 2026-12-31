@@ -4893,6 +4893,32 @@ video.embed {
     background: #111214;
 }
 
+.linkedPhotoStream {
+    display: grid;
+    justify-items: start;
+    gap: 6px;
+    margin-top: 12px;
+}
+
+.linkedPhotoStream .imageAttachment { margin: 0; }
+
+button.linkedPhotoStreamButton {
+    display: block;
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius);
+    background: transparent;
+    cursor: zoom-in;
+}
+
+.linkedPhotoStreamChain {
+    margin-inline-start: 10px;
+    color: var(--muted);
+    font-size: 16px;
+    line-height: 1;
+}
+
 .linkedPhotoChip { border-color: rgba(35, 165, 89, .55); }
 
 .lockScreen {
@@ -8873,6 +8899,10 @@ body.activityViewOpen #mobileQuickActions {grid-template-columns:repeat(2,minmax
     display: grid;
     gap: clamp(12px, 2vw, 20px);
 }
+.oddCoupleModes { display: flex; flex-wrap: wrap; gap: 6px; }
+.oddCoupleModes button { min-height: 40px; padding: 6px 14px; border: 1px solid var(--border); border-radius: 8px; }
+.oddCoupleModes button[aria-pressed="true"] { border-color: var(--accent); background: var(--panel-hover); color: var(--text); }
+.oddCouplePair.oddCoupleSolo { grid-template-columns: minmax(0, 1fr); }
 .oddCouple h3 {
     margin: 0;
     font-size: clamp(1.4rem, 3vw, 2.2rem);
@@ -8921,6 +8951,7 @@ body.activityViewOpen #mobileQuickActions {grid-template-columns:repeat(2,minmax
     height: clamp(156px, 43dvh, 420px);
     object-fit: contain;
 }
+.oddCouplePair.oddCoupleSolo img { height: clamp(180px, 49dvh, 480px); }
 .oddCouplePair figcaption {
     padding: 8px 6px 4px;
     color: var(--muted);
@@ -8949,6 +8980,46 @@ body.activityViewOpen #mobileQuickActions {grid-template-columns:repeat(2,minmax
 .oddCoupleInputInactive { opacity: .65; }
 .oddCoupleActions { display: flex; flex-wrap: wrap; gap: 8px; }
 .oddCoupleActions button, .oddCoupleStart button { min-height: 44px; }
+.oddCoupleQuickSort { display: grid; gap: 8px; }
+.oddCoupleQuickSort h4 { margin: 0; }
+.oddCoupleQuickSort input {
+    width: min(100%, 320px);
+    min-height: 40px;
+    padding: 6px 9px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--chat-bg);
+    color: var(--text);
+    font-size: 16px;
+}
+.oddCoupleConnectionChips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-height: 160px;
+    overflow: auto;
+    padding: 3px;
+}
+.oddCoupleConnectionChips button {
+    min-height: 40px;
+    max-width: 100%;
+    padding: 5px 12px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--chat-bg);
+    overflow-wrap: anywhere;
+}
+.oddCoupleConnectionChips button:hover:not(:disabled) { border-color: var(--accent); }
+.oddCoupleLastSort { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.oddCoupleLastSort button {
+    min-height: 34px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-size: .875rem;
+    text-decoration: underline;
+}
 @media (max-width: 640px) {
     .oddCouplePair img { height: clamp(120px, 28dvh, 270px); }
     .oddCoupleFields { grid-template-columns: minmax(0, 1fr); }
