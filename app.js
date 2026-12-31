@@ -78,13 +78,12 @@ const DEFAULT_STRUCTURE = {
     }
 };
 
-let oddCoupleTimer;
 const CHANNEL_PIN = "58008";
 const UNLOCK_SESSION_KEY = "knowledgeDiscordUnlocked";
 const MAX_LOCAL_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_LOCAL_IMAGES_PER_SEND = 12;
 const IMAGE_DRAFT_WHEEL_SPIN_MS = 1800;
-const APP_BUILD_VERSION = "212";
+const APP_BUILD_VERSION = "213";
 const AUCTION_BLACK_HEART = "🖤";
 const AUCTION_BLACK_HEART_BASE_CENTS = 2400;
 const AUCTION_BLACK_HEART_CASH_PER_LOT = 3;
@@ -1812,7 +1811,6 @@ function renderHeader() {
 }
 
 function renderMessages() {
-    window.clearInterval(oddCoupleTimer);
     if (state.activeView.type !== "blindAuction" && state.blindAuction.screen === "play" && auctionPacingDelay()) { cancelAuctionAutoTurn(); state.blindAuction.autoPacingPaused = true; }
     document.body.classList.toggle("activityViewOpen",Object.hasOwn(personalViews,state.activeView.type));
     document.body.classList.toggle("audioViewOpen", ["audioLibrary", "audioSettings"].includes(state.activeView.type));
@@ -4954,115 +4952,140 @@ async function saveOddCoupleConnection(server, answer, refs, connectionId) {
 
 function renderOddCouple() {
     const server = getActiveServer();
-    const page = uiNode("section", null, "oddCouple");
-    els.messages.appendChild(page);
     const round = state.oddCouple?.serverId === server.id ? state.oddCouple : null;
-    const deal = (previous = []) => {
+    const page = uiNode("section", null, "oddCouple");
+    const status = uiNode("p", round?.notice || "", "oddCoupleStatus");
+    status.setAttribute("role", "status");
+    const heading = uiNode("h3", "What connects these photos?");
+    heading.tabIndex = -1;
+    els.messages.appendChild(page);
+
+    function showRound() {
+        renderMessages();
+        els.messages.querySelector(".oddCouple h3")?.focus({ preventScroll: true });
+    }
+
+    function deal(previous = []) {
         const refs = dealOddCouple(personalPhotos(), previous);
         if (!refs) {
             status.textContent = previous.length ? "There’s only one pair available right now." : "Add a visible local photo to each of two different channels to play.";
             return;
         }
-        state.oddCouple = { serverId: server.id, refs, endsAt: Date.now() + 30000, answer: "", saved: false, saving: false };
-        renderMessages();
-        els.messages.querySelector(".oddCouple textarea")?.focus();
-    };
-    const status = uiNode("p", round?.notice || "");
-    status.setAttribute("role", "status");
+        state.oddCouple = { serverId: server.id, refs, answer: "", saving: false };
+        showRound();
+    }
+
     if (!round) {
-        page.append(uiNode("h3", "What connects them?"), uiNode("p", "Draw one photo from each of two channels. You have 30 seconds to find a connection. Save your answer as a connection and both photos will appear in its channel."),
-            photoEditorButton("Deal two photos", () => deal()), status);
+        const intro = uiNode("section", null, "oddCoupleStart");
+        const start = photoEditorButton("Deal two photos", () => deal());
+        start.className = "adventurePrimary";
+        intro.append(heading, uiNode("p", "Draw two photos from different channels and save what they have in common."), start, status);
+        page.appendChild(intro);
         return;
     }
+
     const grid = uiNode("div", null, "oddCouplePair");
-    for (const ref of round.refs) {
-        const figure = uiNode("figure"), attachment = findAttachment(ref);
+    const photos = round.refs.map(ref => {
+        const attachment = findAttachment(ref);
         const channel = getChannelById(ref.channelId);
-        if (attachment && !attachment.hidden && channel && !channel.hidden && !getChannelCategory(ref.channelId)?.hidden) {
+        if (!attachment || attachment.hidden || !channel || channel.hidden || getChannelCategory(ref.channelId)?.hidden) return null;
+        return { ref, attachment, alt: attachment.note || attachment.name || "Local photo", channelName: channel.name };
+    });
+    const gallery = photos.filter(Boolean);
+    for (const photo of photos) {
+        const figure = uiNode("figure");
+        if (photo) {
+            const open = photoEditorButton("", () => openImageViewer(photo.attachment, photo.alt, gallery, gallery.indexOf(photo)));
+            open.className = "oddCouplePhoto";
+            open.setAttribute("aria-label", `Enlarge photo from #${photo.channelName}`);
             const image = uiNode("img");
-            image.alt = attachment.note || attachment.name || "Local photo";
-            setRenderedImageSource(image, attachment, { ref });
-            figure.append(image, uiNode("figcaption", "#" + channel.name));
+            image.alt = photo.alt;
+            setRenderedImageSource(image, photo.attachment, { ref: photo.ref });
+            open.appendChild(image);
+            figure.append(open, uiNode("figcaption", "#" + photo.channelName));
         } else {
             figure.appendChild(emptyPanel("Photo unavailable"));
         }
         grid.appendChild(figure);
     }
-    const clock = uiNode("span"), input = uiNode("textarea");
-    input.id = "oddCoupleAnswer";
-    input.rows = 2;
-    input.maxLength = 100;
-    input.value = round.answer;
-    const label = uiNode("label", "What connects these photos?");
-    label.htmlFor = input.id;
+
+    if (round.savedChannelId) {
+        const panel = uiNode("section", null, "oddCoupleComposer");
+        const actions = uiNode("div", null, "oddCoupleActions");
+        const view = photoEditorButton("Open connection", () => openView("channel", round.savedChannelId));
+        view.className = "adventurePrimary";
+        actions.append(view, photoEditorButton("Add another connection", () => {
+            Object.assign(round, { savedChannelId: null, notice: "", answer: "", connectionId: "" });
+            showRound();
+        }), photoEditorButton("Deal again", () => deal()));
+        panel.append(status, actions);
+        page.append(heading, grid, panel);
+        return;
+    }
+
+    const form = uiNode("form", null, "oddCoupleComposer");
+    const fields = uiNode("div", null, "oddCoupleFields");
     const category = oddCoupleConnections(server);
     const connections = category?.hidden ? [] : (category?.channels || []).filter(channel => !channel.hidden);
+    const input = photoEditorInput("text", round.answer, { maxLength: 100, placeholder: "e.g. The same kind of quiet" });
+    input.id = "oddCoupleAnswer";
     const picker = uiNode("select");
     picker.id = "oddCoupleConnection";
-    picker.add(new Option("New connection", ""));
+    picker.add(new Option("Write a new connection", ""));
     for (const channel of connections.slice().sort((a, b) => a.name.localeCompare(b.name))) {
         picker.add(new Option(channel.name, channel.id));
     }
     picker.value = connections.some(channel => channel.id === round.connectionId) ? round.connectionId : "";
-    const pickerLabel = uiNode("label", "Previous connections");
-    pickerLabel.htmlFor = picker.id;
+    const inputLabel = photoEditorField(fields, "Name the connection", input).parentElement;
+    if (connections.length) photoEditorField(fields, "Previous connections", picker);
+
+    const actions = uiNode("div", null, "oddCoupleActions");
+    const save = uiNode("button", "Save connection", "adventurePrimary");
+    save.type = "submit";
+    const pass = photoEditorButton("Pass", () => deal(round.refs));
+    actions.append(save, pass);
+
+    function updateControls() {
+        input.readOnly = round.saving || Boolean(picker.value);
+        inputLabel.classList.toggle("oddCoupleInputInactive", Boolean(picker.value));
+        picker.disabled = round.saving;
+        save.disabled = (!picker.value && !round.answer.trim()) || round.saving;
+        save.textContent = round.saving ? "Saving…" : picker.value ? "Add to connection" : "Save connection";
+        pass.disabled = round.saving;
+    }
     picker.addEventListener("change", () => {
         round.connectionId = picker.value;
-        tick();
+        status.textContent = "";
+        updateControls();
     });
-    const save = photoEditorButton("Save connection", async () => {
-        if (round.saved || round.saving || (!picker.value && !round.answer.trim())) return;
+    input.addEventListener("input", () => {
+        round.answer = input.value;
+        updateControls();
+    });
+    form.addEventListener("submit", async event => {
+        event.preventDefault();
+        if (round.saving || (!picker.value && !round.answer.trim())) return;
         round.saving = true;
-        tick();
+        status.textContent = "";
+        updateControls();
         try {
             const channel = await saveOddCoupleConnection(server, round.answer, round.refs, picker.value);
-            round.saved = true;
             round.savedChannelId = channel.id;
             round.notice = `Saved in Connections → ${channel.name}.`;
+            if (state.isUnlocked) renderChannels();
+            if (state.oddCouple === round && state.activeServerId === server.id && isActiveView("oddCouple", "odd-couple")) showRound();
         } catch (error) {
             console.warn("Could not save the connection:", error);
-            round.notice = error.message || "Couldn’t save the connection. Your answer is here to retry.";
+            status.textContent = error.message || "Couldn’t save the connection. Try again.";
         } finally {
             round.saving = false;
-            if (state.isUnlocked && state.oddCouple === round && state.activeView.type === "oddCouple" && state.activeServerId === server.id) render();
+            updateControls();
         }
     });
-    const next = photoEditorButton(round.saved ? "Deal again" : "Pass", () => deal(round.saved ? [] : round.refs));
-    function tick() {
-        const seconds = Math.max(0, Math.ceil((round.endsAt - Date.now()) / 1000));
-        clock.textContent = round.saved ? "Round saved" : seconds ? seconds + "s left" : "Time’s up";
-        input.readOnly = !seconds || round.saved || round.saving || Boolean(picker.value);
-        picker.disabled = round.saved || round.saving;
-        save.disabled = (!picker.value && !round.answer.trim()) || round.saved || round.saving;
-        next.disabled = round.saving;
-        if (!seconds || round.saved) window.clearInterval(oddCoupleTimer);
-    }
-    input.addEventListener("input", () => {
-        if (Date.now() < round.endsAt) round.answer = input.value;
-        else input.value = round.answer;
-        tick();
-    });
-    const actions = uiNode("div", null, "oddCoupleActions");
-    if (round.savedChannelId) {
-        actions.append(photoEditorButton("Open connection", () => openView("channel", round.savedChannelId)),
-            photoEditorButton("Add another connection", () => {
-                Object.assign(round, { saved: false, savedChannelId: null, notice: "", answer: "", connectionId: "", endsAt: Date.now() + 30000 });
-                renderMessages();
-                els.messages.querySelector(".oddCouple textarea")?.focus();
-            }));
-    } else actions.appendChild(save);
-    actions.appendChild(next);
-    page.append(grid, label, clock, input);
-    if (connections.length && !round.saved) {
-        const reuse = uiNode("div", null, "oddCouplePrevious");
-        reuse.append(pickerLabel, picker);
-        page.appendChild(reuse);
-    }
-    page.append(actions, status);
-    oddCoupleTimer = window.setInterval(tick, 250);
-    tick();
+    form.append(fields, actions, status);
+    page.append(heading, grid, form);
+    updateControls();
 }
-
 
 function getThisOrThatCandidates() {
     return getExhibitPhotoCandidates(getActiveServer())
