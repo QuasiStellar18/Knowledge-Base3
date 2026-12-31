@@ -84,7 +84,7 @@ const UNLOCK_SESSION_KEY = "knowledgeDiscordUnlocked";
 const MAX_LOCAL_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_LOCAL_IMAGES_PER_SEND = 12;
 const IMAGE_DRAFT_WHEEL_SPIN_MS = 1800;
-const APP_BUILD_VERSION = "206";
+const APP_BUILD_VERSION = "212";
 const AUCTION_BLACK_HEART = "🖤";
 const AUCTION_BLACK_HEART_BASE_CENTS = 2400;
 const AUCTION_BLACK_HEART_CASH_PER_LOT = 3;
@@ -454,6 +454,7 @@ async function unlockWorkspace(event) {
 
 function lockWorkspace() {
     state.oddCouple = null;
+    state.staminaPhotoHold?.close();
     document.querySelectorAll(".uiDialog").forEach(d=>d.close());
     document.querySelector(".uiNotice")?.remove();
     stopPunishmentChallenge();
@@ -565,6 +566,7 @@ function normalizeServer(server, serverIndex) {
             isDraftGalleryCategory: Boolean(category.isDraftGalleryCategory),
             isMuseumCategory: Boolean(category.isMuseumCategory),
             isCensorFolder: Boolean(category.isCensorFolder),
+            isConnectionsCategory: Boolean(category.isConnectionsCategory),
             channels: (category.channels || []).map((channel, channelIndex) => {
                 const name = typeof channel === "string"
                     ? channel
@@ -731,7 +733,13 @@ async function loadActiveChannelMessages(channelId = state.activeChannelId) {
     const messages = normalizeMessages(rawMessages);
     state.messagesByChannel.set(channelId, messages);
     state.channelMessageCounts.set(channelId, messageCount);
-    const linkedChannels = [...new Set(messages.flatMap((message) => (message.linkedPhotoRefs || []).map((ref) => ref.channelId)).filter((linkedChannelId) => linkedChannelId && linkedChannelId !== channelId && !state.messagesByChannel.has(linkedChannelId)))];
+    const refs = messages.flatMap(message => message.linkedPhotoRefs || []);
+    if (getChannelCategory(channelId)?.isConnectionsCategory) {
+        await ensureAuctionPhotoRefsLoaded(refs);
+        if (state.activeChannelId === channelId) state.visibleMessageLimit = Math.max(100, messages.length);
+        return;
+    }
+    const linkedChannels = [...new Set(refs.map(ref => ref.channelId).filter(id => id && id !== channelId && !state.messagesByChannel.has(id)))];
     for (const linkedChannelId of linkedChannels) {
         try {
             state.messagesByChannel.set(linkedChannelId, normalizeMessages(await getChannelMessages(linkedChannelId)));
@@ -867,6 +875,7 @@ function render() {
     uiHeader();
     renderUtilityPanel();
     scheduleHeartZone();
+    void reopenStaminaPhotoHold().catch(error => console.warn("Could not reopen the stamina photo reveal:", error));
     void reopenStaminaControl().catch(error => console.warn("Could not reopen the stamina control photo:", error));
 }
 
@@ -2112,6 +2121,7 @@ function shouldShowAttachment(attachment) {
 }
 
 function usesPhotoGrid() {
+    if (state.activeView.type === "channel" && getChannelCategory(state.activeChannelId)?.isConnectionsCategory) return false;
     return state.activeView.type === "collection"
         || (state.activeView.type === "channel" && Boolean(getActiveChannel()?.isSavedArrayChannel))
         || (["channel", "randomArray"].includes(state.activeView.type)
@@ -4888,14 +4898,58 @@ function isSavedBracketRef(ref) {
     return Boolean(ref && isSavedBracketPhoto(findAttachment(ref), getChannelById(ref.channelId)));
 }
 
-function dealOddCouple(photos) {
+function dealOddCouple(photos, previous = []) {
     const channels = new Map();
     for (const { ref } of photos) {
         if (!channels.has(ref.channelId)) channels.set(ref.channelId, []);
         channels.get(ref.channelId).push(ref);
     }
     if (channels.size < 2) return null;
-    return shuffledCopy([...channels.values()]).slice(0, 2).map(randomItem);
+    const pair = shuffledCopy([...channels.values()]).slice(0, 2).map(randomItem);
+    const previousKeys = new Set(previous.map(auctionPhotoKey));
+    if (!pair.every(ref => previousKeys.has(auctionPhotoKey(ref)))) return pair;
+    const alternatives = pair.flatMap((keep, index) => photos
+        .filter(({ ref }) => ref.channelId !== keep.channelId && !previousKeys.has(auctionPhotoKey(ref)))
+        .map(({ ref }) => index === 0 ? [keep, ref] : [ref, keep]));
+    return randomItem(alternatives);
+}
+
+function oddCoupleConnections(server) {
+    return server.categories.find(category => category.isConnectionsCategory)
+        || server.categories.find(category => !category.hidden && category.name.toLowerCase() === "connections");
+}
+
+async function saveOddCoupleConnection(server, answer, refs, connectionId) {
+    const category = oddCoupleConnections(server);
+    let channel = connectionId ? category?.channels.find(item => item.id === connectionId && !item.hidden) : null;
+    if (connectionId && !channel) throw new Error("That connection is unavailable. Choose another one.");
+    const name = channel?.name || normalizeDisplayName(answer);
+    if (!name) throw new Error("Type a connection or choose one you’ve used before.");
+    if (category?.hidden) throw new Error("Show the Connections group before saving.");
+    channel ||= category?.channels.find(item => !item.hidden && item.name.toLowerCase() === name.toLowerCase());
+    const message = createMessage(channel?.name || name, [], refs);
+    if (channel && category.isConnectionsCategory) {
+        const key = refs.map(auctionPhotoKey).sort().join("|");
+        const existing = await getChannelMessages(channel.id);
+        if (existing.some(item => (item.linkedPhotoRefs || []).map(auctionPhotoKey).sort().join("|") === key)) return channel;
+        await saveChannelMessage(channel.id, message);
+    } else {
+        const isNew = !channel;
+        channel ||= { id: uniqueId("connection", name), name };
+        const connections = { ...category, id: category?.id || uniqueId("category", "connections"), name: category?.name || "Connections",
+            isConnectionsCategory: true, collapsed: false,
+            channels: [...(category?.channels || []), ...(isNew ? [channel] : [])] };
+        const categories = category ? server.categories.map(item => item === category ? connections : item) : [...server.categories, connections];
+        const updated = { ...state.structure, servers: state.structure.servers.map(item => item === server ? { ...server, categories } : item) };
+        await saveStructure(updated, { channelId: channel.id, message });
+        server.categories = categories;
+    }
+    const cached = state.messagesByChannel.get(channel.id);
+    if (cached && !cached.some(item => item.id === message.id)) {
+        state.channelMessageCounts.set(channel.id, (state.channelMessageCounts.get(channel.id) ?? cached.length) + 1);
+        cached.push(message);
+    }
+    return channel;
 }
 
 function renderOddCouple() {
@@ -4903,10 +4957,10 @@ function renderOddCouple() {
     const page = uiNode("section", null, "oddCouple");
     els.messages.appendChild(page);
     const round = state.oddCouple?.serverId === server.id ? state.oddCouple : null;
-    const deal = () => {
-        const refs = dealOddCouple(personalPhotos());
+    const deal = (previous = []) => {
+        const refs = dealOddCouple(personalPhotos(), previous);
         if (!refs) {
-            status.textContent = "Add a visible local photo to each of two different channels to play.";
+            status.textContent = previous.length ? "There’s only one pair available right now." : "Add a visible local photo to each of two different channels to play.";
             return;
         }
         state.oddCouple = { serverId: server.id, refs, endsAt: Date.now() + 30000, answer: "", saved: false, saving: false };
@@ -4916,8 +4970,8 @@ function renderOddCouple() {
     const status = uiNode("p", round?.notice || "");
     status.setAttribute("role", "status");
     if (!round) {
-        page.append(uiNode("h3", "What connects them?"), uiNode("p", "Draw one photo from each of two channels. You have 30 seconds to find a connection. Save your favorite answers with both photos linked."),
-            photoEditorButton("Deal two photos", deal), status);
+        page.append(uiNode("h3", "What connects them?"), uiNode("p", "Draw one photo from each of two channels. You have 30 seconds to find a connection. Save your answer as a connection and both photos will appear in its channel."),
+            photoEditorButton("Deal two photos", () => deal()), status);
         return;
     }
     const grid = uiNode("div", null, "oddCouplePair");
@@ -4937,37 +4991,49 @@ function renderOddCouple() {
     const clock = uiNode("span"), input = uiNode("textarea");
     input.id = "oddCoupleAnswer";
     input.rows = 2;
+    input.maxLength = 100;
     input.value = round.answer;
     const label = uiNode("label", "What connects these photos?");
     label.htmlFor = input.id;
-    const inbox = allChannels(server).find(channel => channel.isInboxChannel && !channel.hidden && !getChannelCategory(channel.id)?.hidden);
-    const save = photoEditorButton(inbox ? "Save to #" + inbox.name : "Inbox unavailable", async () => {
-        if (round.saved || round.saving || !round.answer.trim() || !inbox) return;
+    const category = oddCoupleConnections(server);
+    const connections = category?.hidden ? [] : (category?.channels || []).filter(channel => !channel.hidden);
+    const picker = uiNode("select");
+    picker.id = "oddCoupleConnection";
+    picker.add(new Option("New connection", ""));
+    for (const channel of connections.slice().sort((a, b) => a.name.localeCompare(b.name))) {
+        picker.add(new Option(channel.name, channel.id));
+    }
+    picker.value = connections.some(channel => channel.id === round.connectionId) ? round.connectionId : "";
+    const pickerLabel = uiNode("label", "Previous connections");
+    pickerLabel.htmlFor = picker.id;
+    picker.addEventListener("change", () => {
+        round.connectionId = picker.value;
+        tick();
+    });
+    const save = photoEditorButton("Save connection", async () => {
+        if (round.saved || round.saving || (!picker.value && !round.answer.trim())) return;
         round.saving = true;
         tick();
         try {
-            const message = createMessage(round.answer.trim(), [], round.refs);
-            await saveChannelMessage(inbox.id, message);
-            const cached = state.messagesByChannel.get(inbox.id);
-            if (cached && !cached.some(item => item.id === message.id)) {
-                state.channelMessageCounts.set(inbox.id, (state.channelMessageCounts.get(inbox.id) ?? cached.length) + 1);
-                cached.push(message);
-            }
+            const channel = await saveOddCoupleConnection(server, round.answer, round.refs, picker.value);
             round.saved = true;
-            round.notice = "Saved to #" + inbox.name + " with both photos linked.";
+            round.savedChannelId = channel.id;
+            round.notice = `Saved in Connections → ${channel.name}.`;
         } catch (error) {
-            round.notice = "Couldn’t save the note. Your answer is here to retry.";
+            console.warn("Could not save the connection:", error);
+            round.notice = error.message || "Couldn’t save the connection. Your answer is here to retry.";
         } finally {
             round.saving = false;
             if (state.isUnlocked && state.oddCouple === round && state.activeView.type === "oddCouple" && state.activeServerId === server.id) render();
         }
     });
-    const next = photoEditorButton("Deal again", deal);
+    const next = photoEditorButton(round.saved ? "Deal again" : "Pass", () => deal(round.saved ? [] : round.refs));
     function tick() {
         const seconds = Math.max(0, Math.ceil((round.endsAt - Date.now()) / 1000));
         clock.textContent = round.saved ? "Round saved" : seconds ? seconds + "s left" : "Time’s up";
-        input.readOnly = !seconds || round.saved || round.saving;
-        save.disabled = !inbox || !round.answer.trim() || round.saved || round.saving;
+        input.readOnly = !seconds || round.saved || round.saving || Boolean(picker.value);
+        picker.disabled = round.saved || round.saving;
+        save.disabled = (!picker.value && !round.answer.trim()) || round.saved || round.saving;
         next.disabled = round.saving;
         if (!seconds || round.saved) window.clearInterval(oddCoupleTimer);
     }
@@ -4977,8 +5043,22 @@ function renderOddCouple() {
         tick();
     });
     const actions = uiNode("div", null, "oddCoupleActions");
-    actions.append(save, next);
-    page.append(grid, label, clock, input, actions, status);
+    if (round.savedChannelId) {
+        actions.append(photoEditorButton("Open connection", () => openView("channel", round.savedChannelId)),
+            photoEditorButton("Add another connection", () => {
+                Object.assign(round, { saved: false, savedChannelId: null, notice: "", answer: "", connectionId: "", endsAt: Date.now() + 30000 });
+                renderMessages();
+                els.messages.querySelector(".oddCouple textarea")?.focus();
+            }));
+    } else actions.appendChild(save);
+    actions.appendChild(next);
+    page.append(grid, label, clock, input);
+    if (connections.length && !round.saved) {
+        const reuse = uiNode("div", null, "oddCouplePrevious");
+        reuse.append(pickerLabel, picker);
+        page.appendChild(reuse);
+    }
+    page.append(actions, status);
     oddCoupleTimer = window.setInterval(tick, 250);
     tick();
 }
@@ -5929,7 +6009,8 @@ function auctionBlurStrength(format) {
     const blur = Number(format?.blur);
     return Number.isFinite(blur) ? Math.max(14, Math.min(40, Math.round(blur))) : 14;
 }
-function auctionLotSize(type) { return type === "choice" ? 3 : type === "bundle" ? 2 : 1; }
+function isAuctionPickOne(type) { return type === "choice" || type === "curator"; }
+function auctionLotSize(type) { return isAuctionPickOne(type) ? 3 : type === "bundle" ? 2 : 1; }
 function isSecondChanceLot(game, index = game.index) {
     return Number.isInteger(game.secondChanceStart) && index >= game.secondChanceStart;
 }
@@ -5962,13 +6043,14 @@ function auctionFormatDescription(format) {
     if (format?.type === "mystery") return `Blurred auction · ${auctionBlurStrength(format)} px blur until each result.`;
     if (format?.type === "theme") return `Special auction: photos from #${getChannelById(format.channelId)?.name || "the selected channel"}.`;
     if (format?.type === "dutch") return "Dutch auction · accept the asking price or wait for it to drop.";
+    if (format?.type === "curator") return "Curator’s Cut · bid on three face-down cards. Reveal one shared clue instead of bidding on your turn. The winner picks one card, and one unchosen card carries to the next lot once.";
     if (format?.type === "choice") return "Choice Lot · the winner picks one of three photos. The other two return to the pool for future auctions.";
     if (format?.type === "bundle") return "Bundle auction · the winner takes both photos for one bid.";
     if (format?.type === "sealed") return "Sealed-bid auction · everyone bids once in secret. The highest bidder pays their own bid. Ties are decided at random.";
     return "Standard auction.";
 }
 function auctionFormatName(type) {
-    return { standard: "Standard", reserve: "Reserve", mystery: "Blurred", theme: "Themed", dutch: "Dutch", choice: "Choice Lot", bundle: "Bundle", sealed: "Sealed bid", consignment: "Consignment" }[type] || "Format unrecorded";
+    return { standard: "Standard", reserve: "Reserve", mystery: "Blurred", theme: "Themed", dutch: "Dutch", choice: "Choice Lot", curator: "Curator’s Cut", bundle: "Bundle", sealed: "Sealed bid", consignment: "Consignment" }[type] || "Format unrecorded";
 }
 
 function getAuctionScouting(bidderIds, history = getAuctionHistory()) {
@@ -6303,7 +6385,7 @@ function snapshotAuctionSession(game, overrides = {}) {
     const current = { ...game, ...overrides };
     return structuredClone({ screen: current.screen === "reveal" ? "reveal" : "play", serverId: current.serverId, auctionId: current.auctionId, count: current.count,
         budget: current.budget, openingAssets: current.openingAssets, startBalances: current.startBalances || {}, aiCount: current.aiCount, bidders: current.bidders,
-        balances: current.balances, remaining: current.remaining, sequence: current.sequence, lotGroups: current.lotGroups || null, results: current.results, consignmentLots: current.consignmentLots || {}, consignmentFeePercent: current.consignmentFeePercent || 0, biddingMode: current.biddingMode || "sealed", bidRulesVersion: current.bidRulesVersion || 1, openLot: current.openLot || null,
+        balances: current.balances, remaining: current.remaining, sequence: current.sequence, lotGroups: current.lotGroups || null, curatorCarry: current.curatorCarry || null, results: current.results, consignmentLots: current.consignmentLots || {}, consignmentFeePercent: current.consignmentFeePercent || 0, biddingMode: current.biddingMode || "sealed", bidRulesVersion: current.bidRulesVersion || 1, openLot: current.openLot || null,
         index: current.index, secondChanceStart: current.secondChanceStart ?? null, punishmentWeighted: Boolean(current.punishmentWeighted), censoredWeighted: Boolean(current.censoredWeighted),
         auctionFormat: current.auctionFormat || { type: "standard" }, moods: current.moods || {}, dialogue: current.dialogue || null,
         dialogueCount: current.dialogueCount || 0, lastDialogueRound: Number.isInteger(current.lastDialogueRound) ? current.lastDialogueRound : -10, dismissedReactions: current.dismissedReactions || [], updatedAt: new Date().toISOString() });
@@ -6816,11 +6898,13 @@ function watchWorkspaceHeartPhoto(image, attachment, { ref } = {}) {
 
 function canOpenAutomaticHeartZone() {
     return state.ready && state.isUnlocked && isHeartZonePopupEnabled() && !state.flamingHeartZone
-        && !state.flamingRewardDialog && !document.querySelector("dialog[open]");
+        && !state.flamingRewardDialog && getStaminaRun()?.phase !== "photoHold" && !document.querySelector("dialog[open]");
 }
 
 function scheduleHeartZone() {
-    if (!state.ready || !state.isUnlocked || !isHeartZonePopupEnabled()) {
+    const enabled = state.ready && state.isUnlocked && isHeartZonePopupEnabled();
+    document.body.classList.toggle("heartZoneChecksActive", enabled);
+    if (!enabled) {
         clearTimeout(heartZoneTimer);
         heartZoneTimer = undefined;
         return;
@@ -7807,7 +7891,7 @@ function auctionRankValue(ref) {
     return images.length < 2 ? 1 : 1 - index / (images.length - 1);
 }
 
-function auctionBotBid(bidder, game, quality, competitors, ref, explanation, marketValue = 63) {
+function auctionBotBid(bidder, game, quality, competitors, ref, explanation, marketValue = 63, clueTaste = null) {
     const remaining = game.balances[bidder.id] || 0;
     const roundsLeft = game.sequence.length - game.index, start = game.startBalances?.[bidder.id] ?? remaining;
     const mood = game.moods?.[bidder.id];
@@ -7818,8 +7902,8 @@ function auctionBotBid(bidder, game, quality, competitors, ref, explanation, mar
     const blur = auctionRoundType(game) === "mystery" ? .4 + (auctionBlurStrength(game.auctionFormat) - 14) / 52 : 0;
     const noise = (Math.random() * 2 - 1) * ((Number(strategy.noise) || 0) * (.5 + risk) + blur * .65);
     const moodFactor = settings.moods ? (mood === "bold" ? 1.2 : mood === "cautious" ? .8 : 1) : 1;
-    const goal = auctionGoalBoost(bidder, ref), taste = auctionTasteMultiplier(bidder, ref, null, goal);
-    const key = auctionPhotoKey(ref), wish = settings.wishlists && (!blur || Math.random() > blur) && (bidder.personality?.wishlist || []).find((item) => auctionPhotoKey(item.ref) === key);
+    const goal = clueTaste == null ? auctionGoalBoost(bidder, ref) : 0, taste = clueTaste ?? auctionTasteMultiplier(bidder, ref, null, goal);
+    const key = auctionPhotoKey(ref), wish = clueTaste == null && settings.wishlists && (!blur || Math.random() > blur) && (bidder.personality?.wishlist || []).find((item) => auctionPhotoKey(item.ref) === key);
     const attachment = .5 + sliders.attachment / 100, competitive = .75 + sliders.competitive / 200;
     const perceived = Math.max(0, Math.min(1, .5 + (quality - .5) * (1 - blur) + (blur ? (Math.random() * 2 - 1) * blur * .65 : 0)));
     const adjustedTaste = 1 + (taste - 1) * attachment * (1 - blur);
@@ -7854,10 +7938,119 @@ function auctionEventReaction(bids, winner) {
     return { bidderId: speaker.id, text: lines[Math.floor(Math.random() * lines.length)] };
 }
 
+function curatorCard(ref) {
+    const message = auctionPhotoMessage(ref);
+    const traits = auctionPhotoTraits(ref);
+    const date = new Date(message?.createdAt);
+    const clues = [{ kind: "channel", value: ref.channelId, text: `Source · #${getChannelById(ref.channelId)?.name || "unknown"}` }];
+    if (Number.isFinite(date.getTime())) clues.push({ kind: "date", text: `Saved · ${date.toLocaleDateString(undefined, { month: "long", year: "numeric" })}` });
+    const reaction = randomItem(traits.emojis), tag = randomItem(traits.tags);
+    if (reaction) clues.push({ kind: "reaction", value: reaction, text: `Reaction · ${reaction}` });
+    if (tag) clues.push({ kind: "tag", value: tag, text: `Tag · #${tag}` });
+    if (clues.length < 2) clues.push({ kind: "date", text: "Saved · date unavailable" });
+    return { key: auctionPhotoKey(ref), clues: shuffledCopy(clues), revealed: 1, carried: false };
+}
+
+function curatorClueFit(bidder, card, heartClues) {
+    const taste = bidder.personality?.taste;
+    const visible = card.clues.slice(0, card.revealed);
+    const channelId = visible.find(clue => clue.kind === "channel")?.value;
+    const reaction = visible.find(clue => clue.kind === "reaction")?.value;
+    const tag = visible.find(clue => clue.kind === "tag")?.value;
+    const preference = getAuctionPersonalitySettings().tastes
+        ? (Number(taste?.channels?.[channelId]) || 1) * (Number(taste?.emojis?.[reaction]) || 1) * (Number(taste?.tags?.[tag]) || 1)
+        : 1;
+    const growth = heartClues.reduce((sum, heart) => sum + (channelId && channelId === heart.channelId ? (reaction ? 500 : 200)
+        : reaction && heart.emojis.includes(reaction) ? 300 : 0), 0);
+    return Math.max(.7, Math.min(1.65, preference)) * (1 + Math.min(.9, growth / 1000));
+}
+
+function updateCuratorCaps(game, lot) {
+    for (const bidder of game.bidders) {
+        const base = lot.curatorBaseBids[bidder.id];
+        const best = lot.curatorCards.map((card, index) => ({
+            index, bid: base[index] * curatorClueFit(bidder, card, lot.curatorHeartClues[bidder.id])
+        })).sort((a, b) => b.bid - a.bid)[0];
+        lot.caps[bidder.id] = Math.min(game.balances[bidder.id] || 0, Math.round(best.bid));
+        lot.choices[bidder.id] = best.index;
+        lot.explanations[bidder.id] = { curatorClues: true, calculated: lot.caps[bidder.id] };
+    }
+}
+
+function createCuratorAuctionLot(game, refs, order, minimum) {
+    const carry = game.curatorCarry;
+    const lot = { index: game.index, order, turnIndex: 0, passed: [], highBid: 0, highBidder: null, events: [],
+        caps: {}, choices: {}, explanations: {}, minimum, curatorInspected: [],
+        curatorCards: refs.map(ref => carry?.key === auctionPhotoKey(ref) ? structuredClone(carry) : curatorCard(ref)),
+        curatorBaseBids: {}, curatorHeartClues: {} };
+    for (const bidder of game.bidders) {
+        lot.curatorHeartClues[bidder.id] = getAuctionBlackHearts(game.serverId)
+            .filter(heart => !heart.seasonEndedAt && heart.bidderId === bidder.id)
+            .map(heart => ({ channelId: heart.ref.channelId, emojis: [...getPhotoReactionEmojis(heart.ref)] }));
+        const rivals = order.filter(id => id !== bidder.id);
+        lot.curatorBaseBids[bidder.id] = refs.map(ref => findAttachment(ref)
+            ? auctionBotBid(bidder, game, .5, rivals, null, {}, 63, 1) : 0);
+    }
+    updateCuratorCaps(game, lot);
+    return lot;
+}
+
+function inspectCuratorCard(game, lot, index) {
+    const id = lot.order[lot.turnIndex], card = lot.curatorCards?.[index];
+    if (!card || lot.curatorInspected.includes(id) || card.revealed >= card.clues.length) throw new Error("This clue is unavailable.");
+    const clue = card.clues[card.revealed++];
+    lot.curatorInspected.push(id);
+    lot.events.push({ id, action: "inspect", card: index + 1, clue: clue.text });
+    updateCuratorCaps(game, lot);
+    advanceActiveAuctionBidder(lot);
+    return { lot, finished: false };
+}
+
+function curatorCarryToNextLot(game, refs, wonKeys, openLot) {
+    const nextIndex = game.index + 1;
+    if (nextIndex >= game.sequence.length || !openLot?.curatorCards) return null;
+    const options = refs.map((ref, index) => ({ ref, card: openLot.curatorCards[index] }))
+        .filter(({ ref, card }) => card && !card.carried && !wonKeys.has(auctionPhotoKey(ref)) && findAttachment(ref));
+    const selected = randomItem(options);
+    if (!selected) return null;
+    const lotGroups = [...game.lotGroups];
+    const next = [...lotGroups[nextIndex]];
+    next[next.length - 1] = selected.ref;
+    lotGroups[nextIndex] = next;
+    return { lotGroups, curatorCarry: { ...selected.card, carried: true } };
+}
+
+function renderCuratorCards(game, refs) {
+    const grid = uiNode("div", null, "auctionLotPhotos curatorAuctionCards");
+    const lot = game.openLot;
+    const canInspect = lot.order[lot.turnIndex] === "john" && !lot.choosing && !lot.curatorInspected.includes("john") && canBidOnAuctionLot(game);
+    for (const [index, card] of lot.curatorCards.entries()) {
+        const panel = uiNode("article", null, "curatorAuctionCard");
+        const available = Boolean(findAttachment(refs[index]));
+        panel.append(uiNode("strong", `Card ${index + 1}`), uiNode("p", card.carried ? "Carried over" : "Face down", "auctionEyebrow"));
+        if (!available) panel.appendChild(uiNode("p", "Unavailable"));
+        else {
+            const clues = uiNode("ul");
+            for (const clue of card.clues.slice(0, card.revealed)) clues.appendChild(uiNode("li", clue.text));
+            panel.appendChild(clues);
+            if (canInspect && card.revealed < card.clues.length) {
+                const inspect = photoEditorButton("Reveal a shared clue", () => advanceOpenAuctionTurn(null, game.index, lot.turnIndex, auctionPacingMode() === -1, index));
+                inspect.disabled = game.saving;
+                inspect.setAttribute("aria-label", `Reveal a shared clue for card ${index + 1}`);
+                panel.appendChild(inspect);
+            }
+        }
+        grid.appendChild(panel);
+    }
+    return grid;
+}
+
+
 function createOpenAuctionLot(game) {
     const refs = auctionLotRefs(game), type = auctionRoundType(game);
     const seller = game.consignmentLots?.[auctionPhotoKey(refs[0])]?.sellerId, minimum = type === "reserve" ? Math.max(1, Number(game.auctionFormat.minimum) || 5) : 1;
     const order = ["john", ...game.bidders.map((bidder) => bidder.id)].filter((id) => id !== seller);
+    if (type === "curator") return createCuratorAuctionLot(game, refs, order, minimum);
     const caps = {}, explanations = {}, choices = {}, values = getAuctionTradeValues(), market = getAuctionMarketData(game.serverId);
     const photos = refs.map((ref, index) => ({ ref, index, quality: (auctionTradeValue(ref, values) - 25) / 75, ranked: values.has(auctionPhotoKey(ref)), available: Boolean(findAttachment(ref)), marketValue: auctionMarketValue({ ref }, market) }));
     game.bidders.filter((bidder) => bidder.id !== seller).forEach((bidder) => {
@@ -7885,14 +8078,26 @@ function createOpenAuctionLot(game) {
 }
 function canBidOnAuctionLot(game, refs = auctionLotRefs(game)) {
     if (refs.some((ref) => flamingHeartForPhoto(ref) || isSavedBracketRef(ref))) return false;
-    return auctionRoundType(game) === "choice" ? refs.some((ref) => findAttachment(ref)) : refs.length > 0 && refs.every((ref) => findAttachment(ref));
+    return isAuctionPickOne(auctionRoundType(game)) ? refs.some((ref) => findAttachment(ref)) : refs.length > 0 && refs.every((ref) => findAttachment(ref));
 }
 function auctionBotRaiseIncrement(required) { return required >= 10 ? Math.max(1, Math.floor(required * .08)) : 0; }
 function auctionDutchDrop(price) { return Math.max(1, Math.ceil(price * .05)); }
-function applyOpenAuctionTurn(game, original, amount, available = canBidOnAuctionLot(game)) {
+function applyOpenAuctionTurn(game, original, amount, available = canBidOnAuctionLot(game), inspection = null) {
     const lot = structuredClone(original), actor = lot.order[lot.turnIndex];
     if (!actor || lot.passed.includes(actor) || actor === lot.highBidder) throw new Error("This bidding turn is no longer available.");
     const required = lot.highBid ? lot.highBid + 1 : lot.minimum;
+    if (inspection !== null) {
+        if (actor !== "john" || !available || !findAttachment(auctionLotRefs(game)[inspection])) throw new Error("This clue is unavailable.");
+        return inspectCuratorCard(game, lot, inspection);
+    }
+    if (available && lot.curatorCards && actor !== "john" && lot.caps[actor] >= required
+        && !lot.curatorInspected.includes(actor) && Math.random() < .18) {
+        const ref = auctionLotRefs(game);
+        const preferred = lot.choices[actor];
+        const index = [preferred, ...lot.curatorCards.keys()].find(index =>
+            lot.curatorCards[index]?.revealed < lot.curatorCards[index]?.clues.length && findAttachment(ref[index]));
+        if (index !== undefined) return inspectCuratorCard(game, lot, index);
+    }
     if (actor === "john") {
         if (!Number.isInteger(amount) || amount < 0 || (amount > 0 && (!available || amount < required || amount > game.remaining))) throw new Error(`Enter a whole-number bid from ${required} to ${game.remaining}, or pass.`);
     } else {
@@ -7905,8 +8110,18 @@ function applyOpenAuctionTurn(game, original, amount, available = canBidOnAuctio
     else { lot.passed.push(actor); lot.events.push({ id: actor, action: "pass", amount: 0 }); }
     const remaining = lot.order.filter((id) => !lot.passed.includes(id));
     const finished = lot.highBidder ? remaining.every((id) => id === lot.highBidder) : remaining.length === 0;
-    if (!finished) { for (let offset = 1; offset <= lot.order.length; offset++) { const next = (lot.turnIndex + offset) % lot.order.length, id = lot.order[next]; if (!lot.passed.includes(id) && id !== lot.highBidder) { lot.turnIndex = next; break; } } }
+    if (!finished) advanceActiveAuctionBidder(lot);
     return { lot, finished };
+}
+
+function advanceActiveAuctionBidder(lot) {
+    for (let offset = 1; offset <= lot.order.length; offset++) {
+        const next = (lot.turnIndex + offset) % lot.order.length, id = lot.order[next];
+        if (!lot.passed.includes(id) && id !== lot.highBidder) {
+            lot.turnIndex = next;
+            break;
+        }
+    }
 }
 let auctionAutoTurnTimer = null, auctionAutoTurnLot = null;
 function cancelAuctionAutoTurn() { if (auctionAutoTurnTimer !== null) window.clearTimeout(auctionAutoTurnTimer); auctionAutoTurnTimer = null; auctionAutoTurnLot = null; }
@@ -7942,20 +8157,35 @@ function renderAuctionTurnInPlace() {
         window.scrollBy(0, newControls.getBoundingClientRect().top - oldTop);
     }
 }
-function renderAuctionBidderStatus(game, lot, sellerId) {
+function renderAuctionBidderStatus(game, lot, sellerId, stamina = null) {
     const strip = document.createElement("div"); strip.className = "auctionBidderStrip";
     strip.setAttribute("aria-label", "Bidder status");
     const people = [{ id: "john", name: "John" }, ...(game.bidders || [])];
     people.forEach((person) => {
         const card = document.createElement("div"), active = lot.order[lot.turnIndex] === person.id;
-        const role = person.id === sellerId ? "Seller" : lot.passed.includes(person.id) ? "Out" : lot.highBidder === person.id ? "Leading" : active ? "Up next" : "Bidding";
+        const role = person.id === sellerId ? "Seller" : lot.highBidder === person.id ? "Leading" : lot.passed.includes(person.id) || stamina?.[person.id] === 0 ? "Out" : active ? "Up next" : "Bidding";
         card.className = `auctionBidderChip${role === "Out" ? " isOut" : ""}${role === "Leading" ? " isLeading" : ""}${active ? " isActive" : ""}`;
         if (person.id === "john") { const avatar = document.createElement("span"); avatar.className = "auctionBidderInitial"; avatar.textContent = "J"; avatar.setAttribute("aria-hidden", "true"); card.appendChild(avatar); }
         else card.appendChild(auctionProfilePhoto(person.avatarRef, person.name));
         const info = document.createElement("span"), name = document.createElement("strong"), status = document.createElement("small");
         const cash = person.id === "john" ? game.remaining : game.balances[person.id];
         name.textContent = person.name;
-        status.textContent = newerUI() && person.id!==sellerId ? (cash<=0?"No cash":role==="Out"?"Passed":role)+" · "+auctionMoney(cash||0) : role; info.append(name, status); card.appendChild(info); strip.appendChild(card);
+        if (stamina) {
+            const isJohn = person.id === "john", points = stamina[person.id], level = staminaLevel(points);
+            const reading = isJohn ? `${points}/${STAMINA_MAX} stamina` : STAMINA_LEVELS[level];
+            const meter = uiNode("progress", null, "auctionStaminaMeter");
+            meter.max = isJohn ? STAMINA_MAX : STAMINA_LEVELS.length - 1;
+            meter.value = isJohn ? points : level;
+            meter.setAttribute("aria-label", `${person.name}’s stamina`);
+            meter.setAttribute("aria-valuetext", reading);
+            const bidderStatus = lot.passed.includes(person.id) && points > 0 ? "Passed" : role;
+            status.textContent = bidderStatus === "Out" && !points && !isJohn ? "Out" : `${bidderStatus} · ${reading}`;
+            info.append(name, status, meter);
+        } else {
+            status.textContent = newerUI() && person.id!==sellerId ? (cash<=0?"No cash":role==="Out"?"Passed":role)+" · "+auctionMoney(cash||0) : role;
+            info.append(name, status);
+        }
+        card.appendChild(info); strip.appendChild(card);
     });
     return strip;
 }
@@ -7968,17 +8198,17 @@ async function saveAuctionLotUpdate(game, original, next) {
     } catch (error) { game.autoPacingPaused = true; console.error("Could not save bidding turn:", error); alert(auctionSaveErrorMessage(error)); }
     finally { game.saving = false; if (state.activeView.type === "blindAuction" && game.serverId === serverId) renderAuctionTurnInPlace(); }
 }
-async function advanceOpenAuctionTurn(amount, expectedIndex, expectedTurn, fastForward = false) {
+async function advanceOpenAuctionTurn(amount, expectedIndex, expectedTurn, fastForward = false, inspection = null) {
     const game = state.blindAuction, original = game.openLot;
     if (game.saving || game.screen !== "play" || game.biddingMode !== "open" || game.index !== expectedIndex || !original || original.choosing || original.turnIndex !== expectedTurn) return;
     cancelAuctionAutoTurn();
     let next;
     try {
-        next = applyOpenAuctionTurn(game, original, amount);
+        next = applyOpenAuctionTurn(game, original, amount, undefined, inspection);
         while (fastForward && !next.finished && next.lot.order[next.lot.turnIndex] !== "john") next = applyOpenAuctionTurn(game, next.lot, null);
     } catch (error) { alert(error.message); return; }
     if (next.finished) {
-        if (game.auctionFormat?.type === "choice" && next.lot.highBidder === "john" && canBidOnAuctionLot(game)) {
+        if (isAuctionPickOne(auctionRoundType(game)) && next.lot.highBidder === "john" && canBidOnAuctionLot(game)) {
             await saveAuctionLotUpdate(game, original, { ...next.lot, choosing: true });
         } else {
             const johnBid = next.lot.events.reduce((high, event) => event.id === "john" && event.action === "bid" ? Math.max(high, event.amount) : high, 0);
@@ -8042,8 +8272,8 @@ async function resolveAuctionBid(amount, expectedIndex, openLot = null, choiceIn
         const winner = available ? (openLot ? bids.find((bid) => bid.id === openLot.highBidder) : ordered[0].bid > 0 ? ordered[0] : null) : null;
         const price = !winner ? 0 : openLot ? openLot.highBid : format === "sealed" ? winner.bid : Math.min(winner.bid, Math.max(minimum, (ordered[1]?.bid || 0) + 1));
         const choice = winner?.id === "john" ? refs[choiceIndex] : refs[openLot?.choices?.[winner?.id]];
-        if (winner?.id === "john" && format === "choice" && (!openLot?.choosing || !findAttachment(choice))) throw new Error("Choose an available photo to finish this lot.");
-        const wonRefs = !winner ? [] : format === "choice" ? [findAttachment(choice) ? choice : refs.find((ref) => findAttachment(ref))] : refs;
+        if (winner?.id === "john" && isAuctionPickOne(format) && (!openLot?.choosing || !findAttachment(choice))) throw new Error("Choose an available photo to finish this lot.");
+        const wonRefs = !winner ? [] : isAuctionPickOne(format) ? [findAttachment(choice) ? choice : refs.find((ref) => findAttachment(ref))] : refs;
         const ref = wonRefs[0] || refs[0];
         const photoPrices = wonRefs.map((ref, index) => ({ ref, price: Math.floor(price / wonRefs.length) + Number(index < price % wonRefs.length) }));
         const shownDialogue = currentAuctionDialogue(game);
@@ -8058,6 +8288,8 @@ async function resolveAuctionBid(amount, expectedIndex, openLot = null, choiceIn
         if (winner && consignment && consignment.sellerId !== "john" && Object.prototype.hasOwnProperty.call(nextBalances, consignment.sellerId)) nextBalances[consignment.sellerId] += proceeds;
         const nextResults = [...game.results, result], nextIndex = game.index + 1;
         const wonKeys = new Set(wonRefs.map(auctionPhotoKey));
+        const carry = format === "curator" ? curatorCarryToNextLot(game, refs, wonKeys, openLot) : null;
+        if (carry) result.curatorCarried = true;
         const nextBidders = activeBidders.map((bidder) => {
             const updated = bidder.id === winner?.id ? wonRefs.reduce(evolveAuctionWinner, bidder) : bidder;
             return wonKeys.size && updated.personality?.wishlist ? { ...updated, personality: { ...updated.personality, wishlist: updated.personality.wishlist.filter((item) => !wonKeys.has(auctionPhotoKey(item.ref))) } } : updated;
@@ -8081,13 +8313,14 @@ async function resolveAuctionBid(amount, expectedIndex, openLot = null, choiceIn
             const ownership = winner ? [...before.filter((entry) => !consignment || entry.serverId !== game.serverId || !wonKeys.has(auctionPhotoKey(entry.ref))), ...photoPrices.map((photo) => ({ ...photo, serverId: game.serverId, ownerId: winner.id, auctionId: game.auctionId, acquiredAt: result.createdAt, ...(consignment ? { acquiredVia: "consignment", previousOwnerId: consignment.sellerId } : {}), ...(format === "bundle" ? { acquiredVia: "bundle" } : {}) }))] : before;
             const milestones = auctionNewMilestones(game.serverId, before, ownership, result);
             if (milestones.length) result.milestones = milestones;
-            const session = snapshotAuctionSession(game, { screen: "reveal", index: nextIndex, results: nextResults, remaining: balances.john, balances: nextBalances, bidders: nextBidders, dialogue: shownDialogue, openLot: null });
+            const session = snapshotAuctionSession(game, { screen: "reveal", index: nextIndex, results: nextResults, remaining: balances.john, balances: nextBalances, bidders: nextBidders, dialogue: shownDialogue, openLot: null, ...(format === "curator" ? { curatorCarry: null, ...carry } : {}) });
             const changes = { auctionHistory: [...(settings.auctionHistory || []), result], auctionOwnership: ownership, auctionBalances: { ...(settings.auctionBalances || {}), [game.serverId]: balances }, auctionSessions: { ...(settings.auctionSessions || {}), [game.serverId]: session }, auctionBidders: (settings.auctionBidders || []).map((bidder) => evolvedById.get(bidder.id) || bidder) };
             if (hearts.length) changes.auctionBlackHearts = hearts;
             if (winner && consignment) { changes.auctionConsignments = (settings.auctionConsignments || []).filter((item) => item.serverId !== game.serverId || auctionPhotoKey(item.ref) !== auctionPhotoKey(ref)); changes.auctionTrades = invalidateAuctionTradesForRefs(game.serverId, [ref]); changes.auctionMarketProposals = invalidateAuctionMarketProposals(game.serverId, [ref]); }
             if (milestones.length) changes.auctionMilestones = [...(settings.auctionMilestones || []), ...milestones];
             return changes;
         });
+        if (format === "curator") Object.assign(game, { curatorCarry: null, ...carry });
         game.remaining = balances.john; game.balances = nextBalances; game.results = nextResults; game.index = nextIndex; game.bidders = nextBidders; game.dialogue = shownDialogue; game.openLot = null; game.screen = "reveal";
         renderChannels();
     } catch (error) { game.autoPacingPaused = true; console.error("Could not save auction round:", error); alert(error.name === "Error" && !error.structureTransactionAborted ? error.message : "The round could not be saved locally. No bid was charged; please try again."); }
@@ -8095,7 +8328,7 @@ async function resolveAuctionBid(amount, expectedIndex, openLot = null, choiceIn
 }
 
 function getSecondChanceAuctionRefs(game) {
-    if (game.screen !== "reveal" || game.index !== game.sequence.length || game.secondChanceStart != null) return [];
+    if (game.screen !== "reveal" || game.index !== game.sequence.length || game.secondChanceStart != null || game.auctionFormat?.type === "curator") return [];
     if (game.remaining < 1 && !Object.values(game.balances).some((value) => value >= 1)) return [];
     const held = unavailableFlamingPhotoKeys(), seen = new Set();
     return game.results.filter((round) => !round.ownerId && !round.sellerId).flatMap((round) => round.lotRefs || [round.ref]).filter((ref) => {
@@ -9102,7 +9335,7 @@ function getAuctionPhotoHistory(ref) {
         const purchase = auctionResultPhotos(item).find((photo) => matches(photo.ref));
         let text = item.secondChance ? "The photo went unsold in the second-chance sale." : "The photo went unsold at auction.";
         if (purchase) text = item.format === "bundle" ? `${name(item.ownerId)} bought it in a ${auctionMoney(item.price)} bundle. Its price share was ${auctionMoney(purchase.price)}.` : `${name(item.ownerId)} bought it ${item.secondChance ? "in the second-chance sale" : "at auction"} for ${auctionMoney(item.price)}.${item.sellerId ? ` Consigned by ${name(item.sellerId)}.` : ""}`;
-        else if (item.ownerId && item.format === "choice") text = `Shown in a Choice Lot. ${name(item.ownerId)} chose another photo.`;
+        else if (item.ownerId && isAuctionPickOne(item.format)) text = `Shown in ${auctionFormatName(item.format)}. ${name(item.ownerId)} chose another photo.`;
         else if (item.sellerId) text = `${name(item.sellerId)} kept it after an unsold consignment.`;
         events.push({ date: item.createdAt, text });
     });
@@ -9791,35 +10024,50 @@ async function startStaminaRun(serverId, bidderIds) {
     await closeQualifiedAuctionSeason(serverId);
     await saveAuctionChanges(() => {
         const settings = state.structure.settings;
-        if (getSavedAuctionSession(serverId) || getStaminaRun(serverId)?.phase === "play" || getStaminaRun(serverId)?.phase === "control")
+        if (getSavedAuctionSession(serverId) || staminaInProgress(serverId))
             throw new Error("Finish the active auction first.");
         const bidders = getSeasonAuctionBidders(serverId).filter(bidder => bidderIds.includes(bidder.id));
         if (!bidders.length || bidders.length > 8) throw new Error("Choose one to eight personalities.");
         const candidates = staminaGallery(serverId);
         if (!candidates.length) throw new Error("Add at least one unowned photo to play.");
-        const debts = settings.auctionStaminaDebts?.[serverId] || {};
-        const grant = getAuctionEconomy(serverId).grant;
-        const bids = bidders.map(bidder => {
-            const room = Math.max(0, grant - (debts[bidder.id] || 0));
-            const { risk, competitive } = getAuctionPersonalitySliders(bidder);
-            const fraction = .12 + .003 * risk + .002 * competitive + .16 * Math.random();
-            return { id: bidder.id, name: bidder.name, amount: Math.floor(room * fraction) };
-        }).filter(bid => bid.amount > 0);
-        const controller = shuffledCopy(bids).sort((a, b) => b.amount - a.amount)[0];
-        const control = controller ? { ref: drawStaminaControlPhoto(candidates, getAuctionMarketData(serverId).scores),
-            bidderId: controller.id, name: controller.name, bids } : null;
-        const run = { id: newLocalGameRecordId(), serverId, phase: control ? "control" : "play", control,
+        const run = { id: newLocalGameRecordId(), serverId, phase: "play",
             people: [{ id: "john", name: "John" }, ...bidders.map(({ id, name }) => ({ id, name }))],
             stamina: Object.fromEntries(["john", ...bidders.map(({ id }) => id)].map(id => [id, STAMINA_MAX])),
-            freeRemaining: 3, results: [], ref: control ? null : randomItem(candidates).ref };
+            freeRemaining: 3, results: [], ref: randomItem(candidates).ref };
         return staminaRunPatch(serverId, run, settings);
     });
+}
+
+function createStaminaControl(run, candidates, settings) {
+    if (!candidates.length || run.controlResult) return null;
+    const { serverId } = run, debts = settings.auctionStaminaDebts?.[serverId] || {};
+    const grant = getAuctionEconomy(serverId).grant;
+    const bids = getAuctionBidders(serverId).filter(bidder => run.people.some(person => person.id === bidder.id)).map(bidder => {
+        const room = Math.max(0, grant - (debts[bidder.id] || 0));
+        const { risk, competitive } = getAuctionPersonalitySliders(bidder);
+        const fraction = .12 + .003 * risk + .002 * competitive + .16 * Math.random();
+        return { id: bidder.id, name: bidder.name, amount: Math.floor(room * fraction) };
+    }).filter(bid => bid.amount > 0);
+    const controller = shuffledCopy(bids).sort((a, b) => b.amount - a.amount)[0];
+    if (!controller) return null;
+    const ref = drawStaminaControlPhoto(candidates, getAuctionMarketData(serverId).scores);
+    return { ref, bidderId: controller.id, name: controller.name, bids };
+}
+
+function staminaCompletionPatch(run, cash) {
+    const bidders = run.people.slice(1);
+    return { auctionSeasonCompletions: recordAuctionSeriesCompletion({
+        serverId: run.serverId, auctionId: run.id, auctionFormat: { type: "stamina" },
+        results: run.results, bidders, startBalances: {},
+        balances: Object.fromEntries(bidders.map(({ id }) => [id, cash[id] || 0])),
+        remaining: cash.john || 0
+    }) };
 }
 
 async function finishStaminaControl(run, emoji) {
     await saveAuctionChanges(() => {
         const settings = state.structure.settings, current = getStaminaRun(run.serverId);
-        if (current?.id !== run.id || current.phase !== "control" || current.control !== run.control) throw new Error("This control round has changed.");
+        if (current?.id !== run.id || current.phase !== "control" || current.stamina.john !== 0 || current.control !== run.control) throw new Error("This control round has changed.");
         const { serverId, control } = current, { ref, bids } = control;
         const key = auctionPhotoKey(ref), owned = settings.auctionOwnership || [];
         if (!findAttachment(ref) || owned.some(item => auctionPhotoKey(item.ref) === key) || isProtectedAuctionPhoto(ref))
@@ -9830,9 +10078,9 @@ async function finishStaminaControl(run, emoji) {
         const payout = bids.reduce((sum, bid) => sum + bid.amount, 0);
         cash.john = (cash.john || 0) + payout;
         if (!Number.isSafeInteger(cash.john)) throw new Error("The payout exceeds the supported cash balance.");
-        const nextRef = randomItem(staminaGallery(serverId).filter(item => auctionPhotoKey(item.ref) !== key))?.ref || null;
         return {
-            ...staminaRunPatch(serverId, { ...current, phase: "play", control: null, ref: nextRef,
+            ...staminaCompletionPatch(current, cash),
+            ...staminaRunPatch(serverId, { ...current, phase: "done", control: null, ref: null,
                 controlResult: { name: control.name, payout, bids, ref } }, settings),
             auctionStaminaDebts: { ...settings.auctionStaminaDebts, [serverId]: debts },
             auctionBalances: { ...settings.auctionBalances, [serverId]: cash },
@@ -9852,6 +10100,17 @@ async function reopenStaminaControl() {
         || document.querySelector("dialog[open]")) return;
     state.staminaOpening = true;
     try {
+        if (run.stamina.john > 0) {
+            // Builds through 206 queued this reveal at the start of a run.
+            await ensureServerMessagesLoaded(state.structure.servers.find(server => server.id === run.serverId));
+            await saveAuctionChanges(() => {
+                if (getStaminaRun(run.serverId) !== run) return {};
+                const candidates = staminaGallery(run.serverId);
+                const ref = randomItem(candidates)?.ref || run.control.ref;
+                return staminaRunPatch(run.serverId, { ...run, ref, control: null, phase: "play" }, state.structure.settings);
+            });
+            return;
+        }
         await ensureAuctionPhotoRefsLoaded([run.control.ref]);
         if (!state.isUnlocked || getStaminaRun() !== run || state.flamingHeartZone || document.querySelector("dialog[open]")) return;
         const attachment = findAttachment(run.control.ref);
@@ -9865,13 +10124,20 @@ async function reopenStaminaControl() {
                 if (getStaminaRun(run.serverId) !== run) return {};
                 const candidates = staminaGallery(run.serverId);
                 const ref = drawStaminaControlPhoto(candidates, getAuctionMarketData(run.serverId).scores);
-                const next = ref ? { ...run, control: { ...run.control, ref } } : { ...run, control: null, phase: "play" };
-                return staminaRunPatch(run.serverId, next, state.structure.settings);
+                const next = ref ? { ...run, control: { ...run.control, ref } } : { ...run, control: null, phase: "done" };
+                return {
+                    ...staminaRunPatch(run.serverId, next, state.structure.settings),
+                    ...(!ref && staminaCompletionPatch(next, getAuctionBalances(run.serverId)))
+                };
             });
+            if (!staminaInProgress(run.serverId)) await checkAuctionSeasonAfterChange(run.serverId);
             return;
         }
         openFlamingHeartZone({ attachment, titleText: `${run.control.name} won control`,
-            roulette: { react: emoji => finishStaminaControl(run, emoji), done: render } });
+            roulette: { react: emoji => finishStaminaControl(run, emoji), done: () => {
+                render();
+                void checkAuctionSeasonAfterChange(run.serverId);
+            } } });
     } finally {
         state.staminaOpening = false;
         if (state.isUnlocked && getStaminaRun()?.id === run.id && getStaminaRun() !== run) render();
@@ -9908,6 +10174,131 @@ function createStaminaLot(run, opponents) {
         events: [], caps, explanations: {}, minimum: 1, committed: {} };
 }
 
+function advanceStaminaRun(run, candidates, settings) {
+    const control = run.stamina.john === 0 ? createStaminaControl(run, candidates, settings) : null;
+    const phase = control ? "control" : run.stamina.john === 0 || run.freeRemaining === 0 ? "done" : "play";
+    const previous = auctionPhotoKey(run.results.at(-1)?.ref);
+    const next = phase === "play" ? randomItem(candidates.filter(item => auctionPhotoKey(item.ref) !== previous)) || randomItem(candidates) : null;
+    return { ...run, phase, control, photoHold: null, ref: next?.ref || null };
+}
+
+async function finishStaminaPhotoHold(run, displayedMs) {
+    await ensureServerMessagesLoaded(state.structure.servers.find(server => server.id === run.serverId));
+    await saveAuctionChanges(() => {
+        if (getStaminaRun(run.serverId) !== run || run.phase !== "photoHold") throw new Error("This photo reveal has already ended.");
+        const settings = state.structure.settings;
+        const secondsPerPoint = run.photoHold.secondsPerPoint ?? 2;
+        const penalty = Math.min(run.stamina.john, Math.floor(displayedMs / (secondsPerPoint * 1000)));
+        const result = { ...run.results.at(-1), photoHoldNumber: run.photoHold.number, photoHoldPenalty: penalty,
+            photoHoldDisplayedMs: displayedMs, photoHoldSecondsPerPoint: secondsPerPoint };
+        const next = advanceStaminaRun({ ...run, stamina: { ...run.stamina, john: run.stamina.john - penalty },
+            results: [...run.results.slice(0, -1), result] }, staminaGallery(run.serverId), settings);
+        return {
+            ...staminaRunPatch(run.serverId, next, settings),
+            auctionHistory: (settings.auctionHistory || []).map(item => item.auctionId === result.auctionId && item.index === result.index ? result : item),
+            ...(next.phase === "done" && staminaCompletionPatch(next, getAuctionBalances(run.serverId)))
+        };
+    });
+}
+
+async function reopenStaminaPhotoHold() {
+    const run = getStaminaRun();
+    if (!state.ready || !state.isUnlocked || run?.phase !== "photoHold" || state.staminaPhotoOpening || document.querySelector("dialog[open]")) return;
+    state.staminaPhotoOpening = true;
+    try {
+        await ensureAuctionPhotoRefsLoaded([run.photoHold.ref]);
+        if (!state.isUnlocked || getStaminaRun() !== run || document.querySelector("dialog[open]")) return;
+        openStaminaPhotoHold(run, findAttachment(run.photoHold.ref));
+    } finally {
+        state.staminaPhotoOpening = false;
+    }
+}
+
+function openStaminaPhotoHold(run, attachment) {
+    const hold = run.photoHold, key = `knowledge.staminaPhotoHold.${run.id}.${run.results.length}`;
+    const dialog = uiNode("dialog", null, "flamingHeartZone staminaWinReveal");
+    dialog.setAttribute("aria-label", `${hold.name} won the photo`);
+    const header = uiNode("header");
+    header.append(uiNode("h2", `${hold.name} won the photo`), uiNode("strong", String(hold.number), "staminaWinNumber"));
+    const status = uiNode("p");
+    status.setAttribute("role", "status");
+    const image = uiNode("img");
+    image.alt = attachment?.note || attachment?.name || "Photo won at auction";
+    const url = attachment?.blob ? URL.createObjectURL(attachment.blob) : null;
+    const src = url || attachment?.dataUrl;
+    let elapsed = 0, started = null, submitted = false, saving = false, closed = false;
+    try { elapsed = Math.max(0, Number(localStorage.getItem(key)) || 0); } catch (_) {}
+
+    function pause() {
+        if (started === null) return;
+        elapsed += Math.max(0, performance.now() - started);
+        started = null;
+        try { localStorage.setItem(key, String(elapsed)); } catch (_) {}
+    }
+    function updateClock() {
+        if (dialog.open && document.visibilityState === "visible" && !submitted && image.naturalWidth) {
+            started ??= performance.now();
+        } else pause();
+    }
+    function close() {
+        if (closed) return;
+        closed = true;
+        pause();
+        document.removeEventListener("visibilitychange", updateClock);
+        window.removeEventListener("pagehide", pause);
+        window.removeEventListener("pageshow", updateClock);
+        dialog.close();
+        dialog.remove();
+        if (url) URL.revokeObjectURL(url);
+        state.staminaPhotoHold = null;
+    }
+
+    const done = photoEditorButton("Done", async () => {
+        if (saving) return;
+        saving = true;
+        submitted = true;
+        pause();
+        done.disabled = true;
+        try {
+            await finishStaminaPhotoHold(run, elapsed);
+        } catch (error) {
+            status.textContent = error.message || "Could not save. Tap Done to retry.";
+            done.disabled = false;
+            // Keep the time at the first successful button press even if storage needs a retry.
+            saving = false;
+            return;
+        }
+        close();
+        try { localStorage.removeItem(key); } catch (_) {}
+        if (state.isUnlocked) render();
+        if (!staminaInProgress(run.serverId)) await checkAuctionSeasonAfterChange(run.serverId);
+    });
+    done.className = "adventurePrimary";
+    done.autofocus = true;
+    const footer = uiNode("footer");
+    footer.append(uiNode("p", `John loses 1 stamina for every ${hold.secondsPerPoint ?? 2} full seconds the photo is visible.`), status, done);
+    dialog.append(header, image, footer);
+    const showMissing = () => {
+        pause();
+        image.hidden = true;
+        status.textContent = "This photo is unavailable. Tap Done to continue.";
+    };
+    image.addEventListener("load", updateClock);
+    image.addEventListener("error", showMissing);
+    if (src) image.src = src;
+    else showMissing();
+    dialog.addEventListener("cancel", event => event.preventDefault());
+    dialog.addEventListener("close", close);
+    document.addEventListener("visibilitychange", updateClock);
+    window.addEventListener("pagehide", pause);
+    window.addEventListener("pageshow", updateClock);
+    document.body.appendChild(dialog);
+    state.staminaPhotoHold = { close };
+    dialog.showModal();
+    updateClock();
+}
+
+
 async function settleStaminaLot(run, amount, fastForward = false) {
     await saveAuctionChanges(() => {
         const { serverId } = run, settings = state.structure.settings;
@@ -9940,7 +10331,6 @@ async function settleStaminaLot(run, amount, fastForward = false) {
         const gallery = staminaGallery(serverId);
         const available = run.ref && gallery.some(item => auctionPhotoKey(item.ref) === auctionPhotoKey(run.ref));
         const freeRemaining = run.freeRemaining - Number(solo);
-        const phase = stamina.john === 0 || freeRemaining === 0 ? "done" : "play";
         const at = new Date().toISOString();
         const acquired = available && winnerId ? [{ ref: run.ref, price: null }] : [];
         const events = lot?.events || [];
@@ -9948,29 +10338,30 @@ async function settleStaminaLot(run, amount, fastForward = false) {
             acquiredPhotos: acquired, price: null, createdAt: at, bidEvents: events,
             bids: lot ? lot.order.map(id => ({ id, bid: lot.committed[id] || 0 })) : [{ id: "john", bid: 0 }],
             format: "stamina", free: solo };
-        const options = gallery.filter(item => !available || auctionPhotoKey(item.ref) !== auctionPhotoKey(run.ref));
-        const next = randomItem(options.length || acquired.length ? options : gallery);
+        const options = gallery.filter(item => !acquired.length || auctionPhotoKey(item.ref) !== auctionPhotoKey(run.ref));
+        const completed = { ...run, stamina, freeRemaining, lot: null, results: [...run.results, result] };
+        const immediatePass = events[0]?.id === "john" && events[0].action === "pass";
+        const photoHold = result.ownerId && result.ownerId !== "john" ? {
+            ref: result.ref, name: run.people.find(person => person.id === result.ownerId)?.name || "Rival",
+            number: 10 + Math.floor(Math.random() * (immediatePass ? 41 : 91)),
+            secondsPerPoint: immediatePass ? 4 : 2
+        } : null;
+        const finishedLot = photoHold ? { ...completed, phase: "photoHold", photoHold, ref: null } : advanceStaminaRun(completed, options, settings);
         const changes = {
-            ...staminaRunPatch(serverId, { ...run, phase, stamina, freeRemaining, lot: null, results: [...run.results, result],
-                ref: phase === "play" ? next?.ref || null : null }, settings),
+            ...staminaRunPatch(serverId, finishedLot, settings),
             auctionHistory: [...(settings.auctionHistory || []), result],
             auctionOwnership: [...(settings.auctionOwnership || []), ...acquired.map(item => ({
                 ...item, serverId, ownerId: winnerId, auctionId: run.id, acquiredAt: at, acquiredVia: "stamina"
             }))]
         };
-        if (phase === "done") {
-            const cash = getAuctionBalances(serverId);
-            changes.auctionSeasonCompletions = recordAuctionSeriesCompletion({ serverId, auctionId: run.id,
-                auctionFormat: { type: "stamina" }, results: [...run.results, result], bidders: run.people.slice(1),
-                startBalances: {}, balances: Object.fromEntries(run.people.slice(1).map(({ id }) => [id, cash[id] || 0])), remaining: cash.john || 0 });
-        }
+        if (finishedLot.phase === "done") Object.assign(changes, staminaCompletionPatch(finishedLot, getAuctionBalances(serverId)));
         return changes;
     });
     if (!staminaInProgress(run.serverId)) await checkAuctionSeasonAfterChange(run.serverId);
 }
 
 function staminaInProgress(serverId) {
-    return ["control", "play"].includes(getStaminaRun(serverId)?.phase);
+    return ["photoHold", "control", "play"].includes(getStaminaRun(serverId)?.phase);
 }
 
 function renderStaminaBidLog(run, events) {
@@ -9990,6 +10381,14 @@ function renderLastStaminaLot(run) {
     const recap = uiNode("details");
     recap.appendChild(uiNode("summary", `Last lot · ${winner ? winner.name + " won" : "No photo awarded"}${last.free ? " · Free round" : ""}`));
     const events = last.bidEvents || last.bids.map(({ id, bid }) => ({ id, action: bid ? "bid" : "pass", amount: bid }));
+    if (Number.isFinite(last.photoHoldDisplayedMs)) {
+        const seconds = (Math.floor(last.photoHoldDisplayedMs / 100) / 10).toFixed(1);
+        const rate = last.photoHoldSecondsPerPoint === 4 ? "Immediate pass" : "Bid placed";
+        const penalty = last.photoHoldPenalty ? `−${last.photoHoldPenalty}` : "0";
+        recap.appendChild(uiNode("small", `${seconds}s visible · ${rate} · ${penalty} stamina`, "staminaReceipt"));
+    } else if (last.photoHoldPenalty) {
+        recap.appendChild(uiNode("small", `Photo reveal · −${last.photoHoldPenalty} stamina`, "staminaReceipt"));
+    }
     if (events.length) recap.appendChild(renderStaminaBidLog(run, events));
     recap.open = true;
     return recap;
@@ -9997,7 +10396,10 @@ function renderLastStaminaLot(run) {
 
 function renderStaminaAuction() {
     const serverId = getActiveServer().id, run = getStaminaRun(serverId);
-    const page = uiNode("section", null, "blindAuction auctionExtraPage");
+    const playing = run?.phase === "play";
+    const page = uiNode("section", null, `blindAuction auctionStage${playing ? " auctionStagePlaying" : ""}`);
+    const intro = uiNode("section", null, "focusSessionIntro");
+    page.append(renderAuctionMarquee("STAMINA AUCTION"), intro);
     const status = uiNode("p");
     status.setAttribute("role", "status");
     async function act(action) {
@@ -10016,12 +10418,19 @@ function renderStaminaAuction() {
         }
     }
     els.messages.appendChild(page);
+    if (run?.controlResult) {
+        const { name, payout, bids } = run.controlResult;
+        const recap = uiNode("details");
+        recap.append(uiNode("summary", `${name} won control · John received ${auctionMoney(payout)} and a Black Heart`),
+            renderAuctionTable(["Personality", "Charged at next cash auction"], bids.map(item => [item.name, auctionMoney(item.amount)])));
+        intro.appendChild(recap);
+    }
     if (!run || run.phase === "done") {
-        if (run) page.append(uiNode("h3", run.stamina.john === 0 ? "John ran out of stamina" : "Three free rounds complete"),
+        if (run) intro.append(uiNode("h3", run.stamina.john === 0 ? "John ran out of stamina" : "Three free rounds complete"),
             uiNode("p", `${run.results.length} lots played · ${run.results.filter(result => result.ownerId === "john").length} photos won`));
         if (run?.results.length) page.appendChild(renderLastStaminaLot(run));
-        page.appendChild(uiNode("p", "You start with 100 stamina. Bidding goes around the table. Each raise spends the difference from your previous bid on that lot. Passing ends your bidding for that lot, and spent stamina stays spent. At zero, a bidder is out. If John is the last bidder, he gets three free rounds."));
-        const roster = uiNode("fieldset");
+        intro.appendChild(uiNode("p", "You start with 100 stamina. Bidding goes around the table. Each raise spends the difference from your previous bid on that lot. Passing ends your bidding for that lot, and spent stamina stays spent. At zero, a bidder is out. If John runs out, personalities can bid for control. If John is the last bidder, he gets three free rounds."));
+        const roster = uiNode("fieldset", null, "blindAuctionSetup");
         roster.appendChild(uiNode("legend", "Choose up to eight opponents"));
         const inputs = getSeasonAuctionBidders(serverId).map((bidder, index) => {
             const input = photoEditorInput("checkbox", index < 3);
@@ -10030,69 +10439,94 @@ function renderStaminaAuction() {
             return input;
         });
         const start = photoEditorButton("Start stamina auction", () => void act(() => startStaminaRun(serverId, inputs.filter(input => input.checked).map(input => input.value))));
+        start.className = "adventurePrimary";
         page.append(roster, start, status);
         return;
     }
+    if (run.phase === "photoHold") {
+        intro.append(uiNode("p", `${run.photoHold.name} won the photo. Finish the reveal to continue.`),
+            photoEditorButton("Open winning photo", () => void reopenStaminaPhotoHold().catch(error => { status.textContent = error.message; })), status);
+        return;
+    }
     if (run.phase === "control") {
-        page.append(uiNode("p", `${run.control.name} won the opening control bid. React to the photo to receive all cash bids and claim it as your Black Heart.`),
+        intro.append(uiNode("p", `John ran out of stamina. ${run.control.name} won the control bid. React to the photo to receive all cash bids and claim it as your Black Heart.`),
             photoEditorButton("Open control photo", () => void reopenStaminaControl()), status);
         return;
     }
-    if (run.controlResult) {
-        const { name, payout, bids } = run.controlResult;
-        const recap = uiNode("details");
-        recap.append(uiNode("summary", `${name} won control · John received ${auctionMoney(payout)} and a Black Heart`),
-            renderAuctionTable(["Personality", "Charged at next cash auction"], bids.map(item => [item.name, auctionMoney(item.amount)])));
-        page.appendChild(recap);
+    const lot = run.lot;
+    const opponents = run.people.filter(person => person.id !== "john" && run.stamina[person.id] > 0);
+    const solo = !lot && opponents.length === 0;
+    const table = lot || { order: ["john"], turnIndex: 0, passed: [] };
+    const nextId = table.order[table.turnIndex];
+    const profiles = new Map(getAuctionBidders(serverId).map(bidder => [bidder.id, bidder]));
+    const bidders = run.people.slice(1).map(person => ({ ...person, avatarRef: profiles.get(person.id)?.avatarRef }));
+    intro.append(uiNode("h3", `Photo ${run.results.length + 1}`), uiNode("p", `John has ${run.stamina.john} stamina available`),
+        renderAuctionBidderStatus({ bidders, balances: {} }, table, null, run.stamina));
+    if (!lot && run.results.length) intro.appendChild(renderLastStaminaLot(run));
+    if (lot?.events.length) {
+        const recent = uiNode("details", null, "auctionBidTimeline");
+        recent.append(uiNode("summary", "Recent bidding"), renderStaminaBidLog(run, lot.events));
+        intro.appendChild(recent);
     }
-    const standings = uiNode("div", null, "staminaMeters");
-    for (const { id, name } of run.people) {
-        const meter = uiNode("progress");
-        const isJohn = id === "john", level = staminaLevel(run.stamina[id]);
-        const reading = isJohn ? `${run.stamina[id]}/${STAMINA_MAX} stamina`
-            : !level && run.lot?.highBidder === id ? "Leading · no stamina left" : STAMINA_LEVELS[level];
-        meter.max = isJohn ? STAMINA_MAX : STAMINA_LEVELS.length - 1;
-        meter.value = isJohn ? run.stamina[id] : level;
-        meter.setAttribute("aria-label", `${name}’s stamina`);
-        meter.setAttribute("aria-valuetext", reading);
-        const label = uiNode("label", `${name} · ${reading}`);
-        label.appendChild(meter);
-        standings.appendChild(label);
-    }
-    page.appendChild(standings);
-    const lot = run.lot, last = renderLastStaminaLot(run);
-    if (!lot && last) page.appendChild(last);
-    if (run.ref) page.appendChild(auctionImageCard(run.ref, `Lot ${run.results.length + 1}`, { showOwner: false }));
-    else page.appendChild(uiNode("p", "No unowned photo is available for this round."));
-    const solo = !lot && !run.people.some(({ id }) => id !== "john" && run.stamina[id] > 0);
-    const nextId = lot?.order[lot.turnIndex] || "john";
-    if (lot) page.append(uiNode("p", `High bid · ${lot.highBid} stamina`), renderStaminaBidLog(run, lot.events));
+
+    const figure = uiNode("figure", null, "blindAuctionPhoto");
+    const attachment = run.ref && findAttachment(run.ref);
+    if (attachment) {
+        const image = uiNode("img");
+        setRenderedImageSource(image, attachment, { ref: run.ref });
+        image.alt = "Current auction photo";
+        image.addEventListener("click", () => openImageViewer(attachment, image.alt));
+        figure.appendChild(image);
+    } else figure.appendChild(emptyPanel("No unowned photo is available for this round."));
+    const controls = uiNode("div", null, "blindAuctionControls");
+    const bidStatus = uiNode("p");
+    bidStatus.setAttribute("role", "status");
+    controls.appendChild(bidStatus);
+    const high = lot?.highBid || 0;
+    const name = id => run.people.find(person => person.id === id)?.name || "Bidder";
+    const current = high ? `Current bid is ${high} stamina by ${name(lot.highBidder)}.` : "Opening bid is 1 stamina.";
+    bidStatus.textContent = solo ? "You’re the last bidder standing." : `${current} ${nextId === "john" ? "Your turn." : `${name(nextId)} is next.`}`;
+    const last = lot?.events.at(-1);
+    if (last) controls.appendChild(uiNode("small", last.action === "bid"
+        ? `Last bid was ${last.amount} stamina from ${name(last.id)}.` : `${name(last.id)} passed.`, "auctionLatestBid"));
     if (solo) {
-        page.appendChild(photoEditorButton(`Take free round · ${run.freeRemaining} left`, () => void act(() => settleStaminaLot(run, 0))));
+        const take = photoEditorButton(`Take free round · ${run.freeRemaining} left`, () => void act(() => settleStaminaLot(run, 0)));
+        take.className = "adventurePrimary";
+        controls.appendChild(take);
     } else if (nextId !== "john") {
-        const next = run.people.find(person => person.id === nextId);
-        page.append(uiNode("p", `${next?.name || "Rival"}’s turn`),
-            photoEditorButton("Next bid", () => void act(() => settleStaminaLot(run, null))),
-            photoEditorButton("Continue to my turn", () => void act(() => settleStaminaLot(run, null, true))));
+        const next = photoEditorButton("Continue to next turn", () => void act(() => settleStaminaLot(run, null)));
+        next.className = "adventurePrimary auctionNextTurn";
+        controls.append(next, photoEditorButton("Skip to my turn", () => void act(() => settleStaminaLot(run, null, true))));
     } else {
-        const minimum = (lot?.highBid || 0) + 1;
-        const committed = lot?.committed.john || 0;
-        const maximum = run.stamina.john + committed;
+        const minimum = high + 1, committed = lot?.committed.john || 0, maximum = run.stamina.john + committed;
+        const quick = uiNode("div", null, "auctionQuickBids");
+        quick.setAttribute("aria-label", "Quick bids");
+        for (const raise of [1, 5, 10]) {
+            const total = high + raise;
+            const button = photoEditorButton(`+${raise} · ${total} stamina`, () => void act(() => settleStaminaLot(run, total)));
+            button.className = "adventurePrimary";
+            button.setAttribute("aria-label", `Bid ${total} stamina, spend ${total - committed} more`);
+            button.disabled = total > maximum;
+            quick.appendChild(button);
+        }
+        controls.append(quick, photoEditorButton("Pass on this photo", () => void act(() => settleStaminaLot(run, 0))));
         if (minimum <= maximum) {
-            const input = photoEditorInput("number", minimum, { min: minimum, max: maximum, step: 1 });
+            const manual = uiNode("details", null, "auctionManualBid");
+            manual.appendChild(uiNode("summary", "Enter a different bid"));
+            const input = photoEditorInput("number", minimum, { min: minimum, max: maximum, step: 1, inputMode: "numeric" });
             const cost = uiNode("small", `Costs ${minimum - committed} more stamina`);
             input.addEventListener("input", () => {
                 cost.textContent = input.value && input.validity.valid ? `Costs ${Number(input.value) - committed} more stamina` : "";
             });
-            photoEditorField(page, "Your total bid", input);
-            page.append(cost, photoEditorButton("Bid stamina", () => {
+            photoEditorField(manual, `Your bid (${minimum} stamina minimum)`, input);
+            manual.append(cost, photoEditorButton("Place manual bid", () => {
                 if (input.reportValidity() && input.value.trim()) void act(() => settleStaminaLot(run, Number(input.value)));
             }));
+            controls.appendChild(manual);
         }
-        page.appendChild(photoEditorButton("Pass", () => void act(() => settleStaminaLot(run, 0))));
     }
     if (run.pressure) {
-        page.appendChild(uiNode("p", `Pressure used on ${run.pressure.name}.`));
+        controls.appendChild(uiNode("p", `Pressure used on ${run.pressure.name}.`));
     } else if (!solo && !lot) {
         const tools = uiNode("fieldset");
         tools.appendChild(uiNode("legend", "Pressure · once per run"));
@@ -10105,9 +10539,10 @@ function renderStaminaAuction() {
         pressure.disabled = run.stamina.john <= STAMINA_PRESSURE_COST;
         tools.append(pressure, uiNode("small", `Drains up to ${STAMINA_PRESSURE_DRAIN} stamina from the selected opponent.`));
         if (pressure.disabled) tools.appendChild(uiNode("small", "You need at least 16 stamina to use Pressure."));
-        page.appendChild(tools);
+        controls.appendChild(tools);
     }
-    page.appendChild(status);
+    controls.appendChild(status);
+    page.append(figure, controls);
 }
 
 async function prepareAuctionPreview(desired, aiCount, serverId, consignmentMode = false, participantOptions = null, formatOptions = null) {
@@ -10115,7 +10550,7 @@ async function prepareAuctionPreview(desired, aiCount, serverId, consignmentMode
     if (game.saving) return;
     if (staminaInProgress(serverId)) { alert("Finish the stamina auction in this workspace first."); return; }
     if (getSavedAuctionSession(serverId)) { alert("Resume or discard the unfinished auction first."); return; }
-    const minLots = consignmentMode || ["dutch", "choice", "bundle", "sealed"].includes(formatOptions?.type) ? 1 : 2;
+    const minLots = consignmentMode || ["dutch", "choice", "curator", "bundle", "sealed"].includes(formatOptions?.type) ? 1 : 2;
     if (!Number.isInteger(desired) || desired < minLots || desired > 100 || !Number.isInteger(aiCount) || aiCount < 1 || aiCount > 8) { alert(`Choose ${minLots}–100 lots and 1–8 opponents.`); return; }
     const existing = getSeasonAuctionBidders(serverId), byId = new Map(existing.map((item) => [item.id, item])), mode = participantOptions?.mode === "manual" ? "manual" : "random";
     const ids = mode === "manual" ? [...new Set(participantOptions?.ids || [])] : shuffledCopy(existing).slice(0, aiCount).map((bidder) => bidder.id);
@@ -10146,7 +10581,7 @@ async function prepareAuctionPreview(desired, aiCount, serverId, consignmentMode
             const channelId = formatOptions.channelId || shuffledCopy(themes)[0];
             if (!themes.includes(channelId)) throw new Error(`Choose a theme channel with at least ${desired} available photos, or lower the photo count.`);
             auctionFormat = { type: "theme", channelId };
-        } else if (["dutch", "choice", "bundle", "sealed"].includes(manualFormat)) auctionFormat = { type: manualFormat };
+        } else if (["dutch", "choice", "curator", "bundle", "sealed"].includes(manualFormat)) auctionFormat = { type: manualFormat };
         else auctionFormat = chooseAuctionFormat(candidates, desired, punishmentWeighted, censoredWeighted);
         if (auctionFormat.type === "mystery") auctionFormat.blur = auctionBlurStrength(formatOptions);
         const drawCandidates = auctionFormat.type === "theme" ? candidates.filter((item) => item.ref.channelId === auctionFormat.channelId) : candidates;
@@ -10210,7 +10645,7 @@ async function acceptAuctionPreview(serverId) {
         const activeBidders = updatedBidders.filter((item) => bidderIds.has(item.id));
         const dialogue = nextAuctionDialogue({ dialogue: null }, activeBidders, {});
         const biddingMode = ["dutch", "sealed"].includes(plan.auctionFormat.type) ? plan.auctionFormat.type : "open";
-        const newGame = { serverId, count: plan.desired, budget: starting.john, startBalances: starting, aiCount: plan.aiCount, bidders: activeBidders, balances: Object.fromEntries(prepared.map((item) => [item.id, starting[item.id]])), auctionId: newLocalGameRecordId(), sequence: lotGroups ? lotGroups.map((refs) => refs[0]) : selection.refs, lotGroups, consignmentLots, consignmentFeePercent: plan.feePercent || 0, biddingMode, bidRulesVersion: 3, autoPacingPaused: false, results: [], index: 0, secondChanceStart: null, remaining: starting.john, punishmentWeighted: plan.punishmentWeighted, censoredWeighted: plan.censoredWeighted, auctionFormat: structuredClone(plan.auctionFormat), moods, dialogue, dialogueCount: dialogue ? 1 : 0, lastDialogueRound: dialogue ? 0 : -10, visibleLimit: 10, pendingAuction: null, screen: "play" };
+        const newGame = { serverId, count: plan.desired, budget: starting.john, startBalances: starting, aiCount: plan.aiCount, bidders: activeBidders, balances: Object.fromEntries(prepared.map((item) => [item.id, starting[item.id]])), auctionId: newLocalGameRecordId(), curatorCarry: null, sequence: lotGroups ? lotGroups.map((refs) => refs[0]) : selection.refs, lotGroups, consignmentLots, consignmentFeePercent: plan.feePercent || 0, biddingMode, bidRulesVersion: 3, autoPacingPaused: false, results: [], index: 0, secondChanceStart: null, remaining: starting.john, punishmentWeighted: plan.punishmentWeighted, censoredWeighted: plan.censoredWeighted, auctionFormat: structuredClone(plan.auctionFormat), moods, dialogue, dialogueCount: dialogue ? 1 : 0, lastDialogueRound: dialogue ? 0 : -10, visibleLimit: 10, pendingAuction: null, screen: "play" };
         const startingMarket = getAuctionMarketData(serverId);
         newGame.openingAssets = { ...balances };
         for (const item of getAuctionOwnership()) {
@@ -10230,6 +10665,12 @@ async function acceptAuctionPreview(serverId) {
     finally { game.saving = false; if (state.activeView.type === "blindAuction") { renderMessages(); if (game.screen === "play") revealAuctionStage(); } }
 }
 
+function renderAuctionMarquee(title) {
+    const marquee = uiNode("div", null, "auctionStageMarquee");
+    marquee.append(uiNode("span", "THE GALLERY PRESENTS"), uiNode("strong", title), uiNode("span", "A PRIVATE COLLECTION · LOCAL ONLY"));
+    return marquee;
+}
+
 function renderBlindAuction() {
     const serverId = getActiveServer()?.id;
     if (state.blindAuction.serverId !== serverId) {
@@ -10239,11 +10680,7 @@ function renderBlindAuction() {
     }
     const game = state.blindAuction;
     const page = document.createElement("section"); page.className = `blindAuction auctionStage${game.screen === "play" ? " auctionStagePlaying" : ""}`;
-    const marquee = document.createElement("div"); marquee.className = "auctionStageMarquee";
-    const marqueeKicker = document.createElement("span"); marqueeKicker.textContent = "THE GALLERY PRESENTS";
-    const marqueeTitle = document.createElement("strong"); marqueeTitle.textContent = "THE PHOTO AUCTION";
-    const marqueeDetail = document.createElement("span"); marqueeDetail.textContent = "A PRIVATE COLLECTION · LOCAL ONLY";
-    marquee.append(marqueeKicker, marqueeTitle, marqueeDetail); page.appendChild(marquee);
+    page.appendChild(renderAuctionMarquee("THE PHOTO AUCTION"));
     const intro = document.createElement("section"); intro.className = "focusSessionIntro"; page.appendChild(intro);
     if (game.closedSeason?.serverId === serverId && ["setup", "results", "preview"].includes(game.screen)) {
         const season = document.createElement("section"), message = document.createElement("p"), archive = document.createElement("button");
@@ -10285,7 +10722,7 @@ function renderBlindAuction() {
             label.appendChild(select);
             return { label, select };
         };
-        const format = formatField("Auction format", [["standard", "Standard"], ["reserve", "Reserve · $5 minimum"], ["mystery", "Blurred"], ["theme", "Themed · one channel"], ["dutch", "Dutch · descending price"], ["choice", "Choice Lot · pick one of three"], ["bundle", "Bundle · win both photos"], ["sealed", "Sealed bid · one hidden bid"]], draft.type);
+        const format = formatField("Auction format", [["standard", "Standard"], ["reserve", "Reserve · $5 minimum"], ["mystery", "Blurred"], ["theme", "Themed · one channel"], ["dutch", "Dutch · descending price"], ["choice", "Choice Lot · pick one of three"], ["curator", "Curator’s Cut · face-down cards"], ["bundle", "Bundle · win both photos"], ["sealed", "Sealed bid · one hidden bid"]], draft.type);
         const themeChannels = allChannels(getActiveServer()).filter((channel) => !channel.hidden && !getChannelCategory(channel.id)?.hidden);
         const theme = formatField("Theme channel", [["", "Random eligible channel"], ...themeChannels.map(({ id, name }) => [id, `#${name}`])], draft.channelId);
         const blurLabel = document.createElement("label"), blurInput = document.createElement("input"), blurText = document.createElement("span");
@@ -10297,7 +10734,7 @@ function renderBlindAuction() {
             game.formatDraft = { type, channelId: theme.select.value, blur: Number(blurInput.value) };
             const size = auctionLotSize(type);
             count.parentElement.firstChild.nodeValue = size > 1 ? `Number of lots · ${size} photos per lot` : "Number of photos";
-            count.min = consignment || ["dutch", "choice", "bundle", "sealed"].includes(type) ? "1" : "2";
+            count.min = consignment || ["dutch", "choice", "curator", "bundle", "sealed"].includes(type) ? "1" : "2";
             manualLabel.hidden = consignment;
             format.label.hidden = consignment || !manual.checked;
             theme.label.hidden = consignment || type !== "theme";
@@ -10355,14 +10792,17 @@ function renderBlindAuction() {
         if (!result) { page.appendChild(emptyPanel("This auction result could not be found. Reopen the saved auction to try again.")); els.messages.appendChild(page); return; }
         intro.innerHTML = `<p class="auctionEyebrow">${result.secondChance ? "SECOND-CHANCE SALE" : "TAKE YOUR TIME"}</p><h3>${result.lotRefs ? "Lot" : "Photo"} ${result.secondChance ? game.index - game.secondChanceStart : game.index} of ${result.secondChance ? game.sequence.length - game.secondChanceStart : game.sequence.length} · result</h3>`;
         const outcome = document.createElement("p"); outcome.className = "auctionRevealOutcome";
-        outcome.textContent = result.ownerId ? `${getAuctionOwnerName(result.ownerId)} ${result.format === "choice" ? "picked one photo" : result.format === "bundle" ? "won both photos" : "won this photo"} for $${result.price}.${result.sellerId ? ` ${getAuctionOwnerName(result.sellerId)} received $${result.sellerProceeds} after a $${result.consignmentFee} fee.` : ""}` : result.sellerId ? `No qualifying bids. ${getAuctionOwnerName(result.sellerId)} keeps the photo.` : "This lot went unsold.";
+        outcome.textContent = result.ownerId ? `${getAuctionOwnerName(result.ownerId)} ${isAuctionPickOne(result.format) ? "picked one photo" : result.format === "bundle" ? "won both photos" : "won this photo"} for $${result.price}.${result.sellerId ? ` ${getAuctionOwnerName(result.sellerId)} received $${result.sellerProceeds} after a $${result.consignmentFee} fee.` : ""}` : result.sellerId ? `No qualifying bids. ${getAuctionOwnerName(result.sellerId)} keeps the photo.` : "This lot went unsold.";
         if (result.bidEvents?.some((event) => event.action === "draw")) {
             const entered = result.bidEvents.filter((event) => event.action === "accept").map((event) => getAuctionOwnerName(event.id));
             outcome.textContent += ` ${entered.join(", ")} accepted the same price. ${getAuctionOwnerName(result.ownerId)} won the tie draw.`;
         }
         const wait = document.createElement("p"); wait.textContent = "The auction is paused here. Continue whenever you are ready."; intro.append(outcome, wait);
         (result.milestones || []).forEach((milestone) => { const award = document.createElement("p"); award.className = "auctionMilestoneNotice"; award.textContent = `✦ ${getAuctionOwnerName(milestone.bidderId)}: ${auctionMilestoneTitle(milestone)} · “${milestone.reaction}”`; intro.appendChild(award); });
-        if (result.lotRefs) {
+        if (result.format === "curator") {
+            if (result.curatorCarried) intro.appendChild(uiNode("p", "One face-down card carries over to the next lot."));
+            if (result.ownerId) page.appendChild(auctionImageCard(result.ref, `Chosen by ${getAuctionOwnerName(result.ownerId)}`));
+        } else if (result.lotRefs) {
             const sold = new Set(auctionResultPhotos(result).map(({ ref }) => auctionPhotoKey(ref)));
             page.appendChild(renderAuctionLotPhotos(result.lotRefs, result.lotRefs.map((ref) => sold.has(auctionPhotoKey(ref)) ? `Won by ${getAuctionOwnerName(result.ownerId)}` : result.ownerId ? "Returned to the pool" : "Unsold")));
         } else {
@@ -10382,6 +10822,7 @@ function renderBlindAuction() {
             const copy = document.createElement("p"), x = bid.explanation;
             if (bid.id === "john") copy.textContent = "Your own bid.";
             else if (x?.seller) copy.textContent = "The seller cannot bid on her own consignment.";
+            else if (x?.curatorClues) copy.textContent = `Bid limit $${x.calculated}, based on clues shared at the table.`;
             else if (!x || !Number.isFinite(x.calculated)) copy.textContent = x?.available === false ? "The photo was unavailable." : "Bid details are available for rounds played after this update.";
             else { const reasons = [x.blur ? `uncertain estimate through blur ${Math.round(x.quality * 100)}/100` : x.ranked ? `This or That ranking ${Math.round(x.quality * 100)}/100` : "no This or That ranking yet (neutral estimate)", `${x.strategy} strategy`, `budget $${x.remaining} across ${x.roundsLeft} remaining photos`, `random variation ${Math.round(x.noise * 100)}%`]; if (x.competitive && x.competitive !== 1) reasons.push(`competitiveness ×${x.competitive.toFixed(2)}`); if (x.marketFactor && x.marketFactor !== 1) reasons.push(`market value ×${x.marketFactor.toFixed(2)}`); if (x.taste !== 1) reasons.push(`taste and goal multiplier ×${x.taste.toFixed(2)}`); if (x.goal) reasons.push("matches a collection goal"); if (x.rivalry > 0) reasons.push(`rivalry +${Math.round(x.rivalry * 100)}%`); if (x.mood) reasons.push(`${x.mood} mood`); if (x.wish) reasons.push(`${x.wish === "revealed" ? "revealed wishlist" : "strong personal interest"} +${Math.round(((x.wishBoost || 1.18) - 1) * 100)}%`); if (!x.remaining) reasons.push("out of funds"); else if (x.passed) reasons.push("skipped this lot from the start"); if (x.allIn) reasons.push("willing to bid their entire balance"); else if (x.jump) reasons.push("willing to make a jump bid"); if (x.reserve) reasons.push(`$${x.reserve} reserved for later`); if (bid.bid === 0 && x.calculated > 0 && x.calculated < x.minimum) reasons.push(`below the $${x.minimum} minimum`); copy.textContent = reasons.join(" · ") + "."; }
             row.appendChild(copy); details.appendChild(row);
@@ -10391,6 +10832,7 @@ function renderBlindAuction() {
             else if (event.action === "drop") row.textContent = `Price dropped to $${event.amount}.`;
             else if (event.action === "unsold") row.textContent = "The lot went unsold.";
             else if (event.action === "accept") row.textContent = `${getAuctionOwnerName(event.id)} accepted $${event.amount}.`;
+            else if (event.action === "inspect") row.textContent = `${getAuctionOwnerName(event.id)} inspected card ${event.card}. ${event.clue}`;
             else if (event.action === "draw") row.textContent = `${getAuctionOwnerName(event.id)} won the tie draw at $${event.amount}.`;
             else row.textContent = event.action === "bid" ? `${getAuctionOwnerName(event.id)} bid $${event.amount}.` : `${getAuctionOwnerName(event.id)} passed.`;
             trace.appendChild(row);
@@ -10427,7 +10869,8 @@ function renderBlindAuction() {
             pacingLabel.appendChild(pacing); intro.appendChild(pacingLabel);
         }
         const mystery = auctionRoundType(game) === "mystery";
-        const figure = multi ? renderAuctionLotPhotos(refs, refs.map((_, index) => `Photo ${index + 1}`)) : document.createElement("figure");
+        const curator = auctionRoundType(game) === "curator";
+        const figure = curator ? renderCuratorCards(game, refs) : multi ? renderAuctionLotPhotos(refs, refs.map((_, index) => `Photo ${index + 1}`)) : document.createElement("figure");
         figure.classList.add("blindAuctionPhoto"); if (multi) figure.classList.add("auctionMultiLot");
         if (!multi) {
             if (attachment) { const image = document.createElement("img"); setRenderedImageSource(image, attachment, { ref }); image.alt = "Current auction photo"; if (mystery) { image.classList.add("auctionMysteryImage"); image.style.setProperty("--auction-blur", `${auctionBlurStrength(game.auctionFormat)}px`); image.alt = "Blurred mystery auction photo"; } else image.addEventListener("click", () => openImageViewer(attachment, image.alt)); figure.appendChild(image); } else figure.appendChild(emptyPanel("This photo is unavailable. Pass to continue."));
@@ -10437,9 +10880,9 @@ function renderBlindAuction() {
         const actions = document.createElement("div"); actions.className = "blindAuctionActions";
         if (choosing) {
             const index = game.index, lot = game.openLot;
-            const title = document.createElement("p"); title.setAttribute("role", "status"); title.textContent = `You won the lot for $${lot.highBid}. Choose one photo.`; controls.appendChild(title);
+            const title = document.createElement("p"); title.setAttribute("role", "status"); title.textContent = `You won the lot for $${lot.highBid}. Choose one ${curator ? "face-down card" : "photo"}.`; controls.appendChild(title);
             refs.forEach((ref, photoIndex) => {
-                const choose = document.createElement("button"); choose.type = "button"; choose.className = "adventurePrimary"; choose.textContent = `Take photo ${photoIndex + 1}`;
+                const choose = document.createElement("button"); choose.type = "button"; choose.className = "adventurePrimary"; choose.textContent = curator ? `Choose card ${photoIndex + 1}` : `Take photo ${photoIndex + 1}`;
                 choose.disabled = game.saving || !findAttachment(ref);
                 choose.addEventListener("click", () => { if (game.openLot === lot) void resolveAuctionBid(lot.highBid, index, lot, photoIndex); }); controls.appendChild(choose);
             });
@@ -10452,8 +10895,8 @@ function renderBlindAuction() {
         } else if (game.biddingMode === "open" && game.openLot) {
             const lot = game.openLot, actor = lot.order[lot.turnIndex], required = lot.highBid ? lot.highBid + 1 : lot.minimum, status = document.createElement("p"); status.setAttribute("role", "status"); status.textContent = `${lot.highBidder ? `Current bid: $${lot.highBid} by ${getAuctionOwnerName(lot.highBidder)}.` : `Opening bid: $${lot.minimum}.`} ${actor === "john" ? "Your turn." : `${getAuctionOwnerName(actor)} is next.`}`; controls.appendChild(status);
             const help = document.createElement("small"); help.textContent = `Pass for this ${lotLabel} only. Quick bids place the displayed bid immediately.`; help.className = "auctionBidHelp"; controls.appendChild(help);
-            if (lot.events.length) { const last = lot.events[lot.events.length - 1], latest = document.createElement("small"); latest.className = "auctionLatestBid"; latest.textContent = last.action === "bid" ? `Last: ${getAuctionOwnerName(last.id)} bid $${last.amount}.` : `Last: ${getAuctionOwnerName(last.id)} passed.`; controls.appendChild(latest); }
-            if (lot.events.length) { const recent = document.createElement("details"); recent.className = "auctionBidTimeline"; const summary = document.createElement("summary"); summary.textContent = "Recent bidding"; recent.appendChild(summary); lot.events.slice(-5).forEach((event) => { const line = document.createElement("p"); line.textContent = event.action === "bid" ? `${getAuctionOwnerName(event.id)} bid $${event.amount}` : `${getAuctionOwnerName(event.id)} passed`; recent.appendChild(line); }); intro.appendChild(recent); }
+            if (lot.events.length) { const last = lot.events[lot.events.length - 1], latest = document.createElement("small"); latest.className = "auctionLatestBid"; latest.textContent = last.action === "bid" ? `Last: ${getAuctionOwnerName(last.id)} bid $${last.amount}.` : last.action === "inspect" ? `Last: ${getAuctionOwnerName(last.id)} inspected card ${last.card}.` : `Last: ${getAuctionOwnerName(last.id)} passed.`; controls.appendChild(latest); }
+            if (lot.events.length) { const recent = document.createElement("details"); recent.className = "auctionBidTimeline"; const summary = document.createElement("summary"); summary.textContent = "Recent bidding"; recent.appendChild(summary); lot.events.slice(-5).forEach((event) => { const line = document.createElement("p"); line.textContent = event.action === "bid" ? `${getAuctionOwnerName(event.id)} bid $${event.amount}` : event.action === "inspect" ? `${getAuctionOwnerName(event.id)} inspected card ${event.card} · ${event.clue}` : `${getAuctionOwnerName(event.id)} passed`; recent.appendChild(line); }); intro.appendChild(recent); }
             const index = game.index, turn = lot.turnIndex;
             if (actor === "john") {
                 const quick = document.createElement("div"); quick.className = "auctionQuickBids"; quick.setAttribute("aria-label", "Quick bids");
@@ -17876,7 +18319,7 @@ function renderSettingsPage(auctionOnly = false) {
     const heartZoneLabel = document.createElement("label"), heartZoneToggle = document.createElement("input");
     heartZoneToggle.type = "checkbox";
     heartZoneToggle.checked = isHeartZonePopupEnabled();
-    heartZoneLabel.append(heartZoneToggle, document.createTextNode(" 0.01% chance every 10 seconds to open Heart Zone while the workspace is open and unlocked"));
+    heartZoneLabel.append(heartZoneToggle, document.createTextNode(" 0.01% chance every 10 seconds to open Heart Zone while unlocked. The ember border shows when checks are on."));
     heartZoneToggle.addEventListener("change", async () => {
         const enabled = heartZoneToggle.checked;
         heartZoneToggle.disabled = true;
@@ -21602,7 +22045,7 @@ function renderMessage(message, sourceChannelId = state.activeChannelId) {
     const roulette = getRouletteCard(message);
     if (roulette) article.appendChild(renderSavedRouletteCard(message, sourceChannelId, roulette));
     else renderAttachments(message.attachments, message, sourceChannelId).forEach((attachment) => article.appendChild(attachment));
-    const linkedPhotos = renderLinkedPhotoReferences(message);
+    const linkedPhotos = renderLinkedPhotoReferences(message, getChannelCategory(sourceChannelId)?.isConnectionsCategory);
     if (linkedPhotos) article.appendChild(linkedPhotos);
 
     const url = firstURL(message.text);
@@ -21729,20 +22172,22 @@ function renderPhotoReactions(element, ref, message, includePost = false) {
     if (reactions) { reactions.classList.add("photoReactions"); element.appendChild(reactions); }
 }
 
-function renderLinkedPhotoReferences(message) {
-    const refs = (message.linkedPhotoRefs || []).filter((ref) => findAttachment(ref));
-    if (refs.length === 0) return null;
+function renderLinkedPhotoReferences(message, connection = false) {
+    const gallery = (message.linkedPhotoRefs || []).flatMap(ref => {
+        const attachment = findAttachment(ref), location = state.relocatedMessages.get(ref.messageId);
+        const channel = getChannelById(location?.channelId || ref.channelId);
+        if (!attachment || (connection && (!channel || channel.hidden || getChannelCategory(channel.id)?.hidden || !shouldShowAttachment(attachment)))) return [];
+        const source = (state.messagesByChannel.get(channel?.id || ref.channelId) || []).find(item => item.id === ref.messageId) || location?.message;
+        return [{ ref: { ...ref, channelId: channel?.id || ref.channelId }, attachment,
+            alt: attachment.note || attachment.name || "Linked photo", channelName: channel?.name || "channel", date: source?.createdAt, tags: source?.tags || [] }];
+    });
+    if (!gallery.length) return null;
     const section = document.createElement("section");
     section.className = "linkedPhotoReferences";
     const heading = document.createElement("strong");
-    heading.textContent = `Linked photos (${refs.length})`;
+    heading.textContent = `Linked photos (${gallery.length})`;
     const grid = document.createElement("div");
     grid.className = "linkedPhotoReferenceGrid";
-    const gallery = refs.map((ref) => {
-        const attachment = findAttachment(ref);
-        const sourceMessage = (state.messagesByChannel.get(ref.channelId) || []).find((item) => item.id === ref.messageId);
-        return { attachment, alt: attachment?.note || attachment?.name || "Linked photo", channelName: getChannelById(ref.channelId)?.name || "channel", date: sourceMessage?.createdAt, tags: sourceMessage?.tags || [] };
-    }).filter((item) => item.attachment);
     gallery.forEach((item, index) => {
         const button = document.createElement("button");
         button.type = "button";
