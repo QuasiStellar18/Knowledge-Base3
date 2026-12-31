@@ -83,7 +83,7 @@ const UNLOCK_SESSION_KEY = "knowledgeDiscordUnlocked";
 const MAX_LOCAL_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_LOCAL_IMAGES_PER_SEND = 12;
 const IMAGE_DRAFT_WHEEL_SPIN_MS = 1800;
-const APP_BUILD_VERSION = "217";
+const APP_BUILD_VERSION = "219";
 const AUCTION_BLACK_HEART = "🖤";
 const AUCTION_BLACK_HEART_BASE_CENTS = 2400;
 const AUCTION_BLACK_HEART_CASH_PER_LOT = 3;
@@ -725,17 +725,17 @@ async function loadActiveChannelMessages(channelId = state.activeChannelId) {
     if (!channelId) return;
 
     const loadLimit = state.channelLoadLimits.get(channelId) || 100;
-    const [rawMessages, messageCount] = await Promise.all([
-        getRecentChannelMessages(channelId, loadLimit),
-        getChannelMessageCount(channelId)
-    ]);
+    const connection = getChannelCategory(channelId)?.isConnectionsCategory;
+    const [rawMessages, messageCount] = connection
+        ? [await getChannelMessages(channelId), null]
+        : await Promise.all([getRecentChannelMessages(channelId, loadLimit), getChannelMessageCount(channelId)]);
     const messages = normalizeMessages(rawMessages);
     state.messagesByChannel.set(channelId, messages);
-    state.channelMessageCounts.set(channelId, messageCount);
+    state.channelMessageCounts.set(channelId, messageCount ?? messages.length);
     const refs = messages.flatMap(message => message.linkedPhotoRefs || []);
-    if (getChannelCategory(channelId)?.isConnectionsCategory) {
+    if (connection) {
         await ensureAuctionPhotoRefsLoaded(refs);
-        if (state.activeChannelId === channelId) state.visibleMessageLimit = Math.max(100, messages.length);
+        if (state.activeChannelId === channelId) state.visibleMessageLimit = loadLimit;
         return;
     }
     const linkedChannels = [...new Set(refs.map(ref => ref.channelId).filter(id => id && id !== channelId && !state.messagesByChannel.has(id)))];
@@ -1800,6 +1800,11 @@ function renderHeader() {
     const pinnedCount = messages.filter((message) => message.pinned).length;
 
     els.activeTitle.textContent = channel ? `# ${channel.name}` : "No channel selected";
+    if (category?.isConnectionsCategory) {
+        const count = countConnectionPhotos(channel.id, messages);
+        els.activeMeta.textContent = `${category.name} · ${count} ${count === 1 ? "photo" : "photos"} · local only`;
+        return;
+    }
     const saveState = state.pendingMessageSave
         ? " · saving locally…"
         : state.lastSaveError
@@ -2034,8 +2039,10 @@ function renderMessages() {
     if (usesPhotoGrid() && !showRouletteCards) {
         renderPhotoGrid(messages);
     } else {
+        const seen = state.activeView.type === "channel" && getActiveCategory()?.isConnectionsCategory
+            ? connectionAttachmentKeys(state.activeChannelId, getActiveMessages()) : null;
         messages.forEach((entry) => {
-            els.messages.appendChild(renderMessage(entry.message || entry, entry.channelId));
+            els.messages.appendChild(renderMessage(entry.message || entry, entry.channelId, seen));
         });
     }
 
@@ -4608,6 +4615,11 @@ function getWorkspaceStats() {
         });
         (message.tags || []).forEach((tag) => tags.set(tag, (tags.get(tag) || 0) + 1));
     });
+    for (const channel of channels) {
+        if (!getChannelCategory(channel.id)?.isConnectionsCategory) continue;
+        const messages = state.messagesByChannel.get(channel.id) || [];
+        channelStats.get(channel.id).photos = countConnectionPhotos(channel.id, messages);
+    }
     return {
         channels: [...channelStats.values()],
         reactions: [...reactions.values()].sort((a, b) => b.total - a.total || a.emoji.localeCompare(b.emoji)),
@@ -4941,9 +4953,17 @@ async function saveOddCoupleConnection(server, answer, refs, connectionId) {
     if (!name) throw new Error("Type a connection or choose one you’ve used before.");
     if (category?.hidden) throw new Error("Show the Connections group before saving.");
     channel ||= category?.channels.find(item => !item.hidden && item.name.toLowerCase() === name.toLowerCase());
-    const message = createMessage(channel?.name || name, [], refs);
+    const resolvedRefs = [];
+    for (const ref of refs) {
+        const source = await getMessageLocation(ref.messageId, ref.channelId);
+        if (!source || !getChannelById(source.channelId) || !source.message.attachments?.some(item => item.id === ref.attachmentId && item.type?.startsWith("image/"))) {
+            throw new Error("A source photo is unavailable. Draw another photo or pair.");
+        }
+        resolvedRefs.push({ ...ref, channelId: source.channelId });
+    }
+    const message = createMessage(channel?.name || name, [], resolvedRefs);
     if (channel && category.isConnectionsCategory) {
-        const keys = refs.map(auctionPhotoKey).sort();
+        const keys = resolvedRefs.map(auctionPhotoKey).sort();
         const existing = await getChannelMessages(channel.id);
         const alreadyLinked = existing.some(item => {
             const saved = (item.linkedPhotoRefs || []).map(auctionPhotoKey);
@@ -5016,8 +5036,8 @@ function renderOddCouple() {
             : photos.length ? "All available photos are sorted." : "Add a visible local photo to start sorting." };
     }
 
-    function setRound(refs, lastSaved = null) {
-        rounds[mode] = { serverId: server.id, refs, answer: "", saving: false, filter: round?.filter || "", lastSaved, notice: lastSaved?.notice || "" };
+    function setRound(refs) {
+        rounds[mode] = { serverId: server.id, refs, answer: "", saving: false, filter: round?.filter || "", sortedChannels: [], notice: "" };
     }
 
     function isCurrentView() {
@@ -5083,7 +5103,7 @@ function renderOddCouple() {
         grid.appendChild(figure);
     }
 
-    if (round.savedChannelId) {
+    if (!solo && round.savedChannelId) {
         const panel = uiNode("section", null, "oddCoupleComposer");
         const actions = uiNode("div", null, "oddCoupleActions");
         const view = photoEditorButton("Open connection", () => openView("channel", round.savedChannelId));
@@ -5091,12 +5111,13 @@ function renderOddCouple() {
         actions.append(view, photoEditorButton("Add another connection", () => {
             Object.assign(round, { savedChannelId: null, notice: "", answer: "", connectionId: "" });
             showRound();
-        }), photoEditorButton(solo ? "Draw another photo" : "Deal again", () => deal(solo ? round.refs : [])));
+        }), photoEditorButton("Deal again", () => deal()));
         panel.append(status, actions);
         page.append(heading, grid, panel);
         return;
     }
 
+    const sortedChannels = round.sortedChannels || [];
     const form = uiNode("form", null, "oddCoupleComposer");
     const fields = uiNode("div", null, "oddCoupleFields");
     const category = oddCoupleConnections(server);
@@ -5123,7 +5144,9 @@ function renderOddCouple() {
         quick.setAttribute("aria-labelledby", label.id);
         const list = uiNode("div", null, "oddCoupleConnectionChips");
         for (const channel of connections) {
-            const button = photoEditorButton(channel.name, () => void saveConnection(channel.id));
+            const sorted = sortedChannels.includes(channel.id);
+            const button = photoEditorButton(sorted ? `✓ ${channel.name}` : channel.name, () => void saveConnection(channel.id));
+            button.setAttribute("aria-pressed", String(sorted));
             chips.push(button);
             list.appendChild(button);
         }
@@ -5148,7 +5171,7 @@ function renderOddCouple() {
     const actions = uiNode("div", null, "oddCoupleActions");
     const save = uiNode("button", "Save connection", "adventurePrimary");
     save.type = "submit";
-    const pass = photoEditorButton("Pass", () => deal(round.refs));
+    const pass = photoEditorButton(solo && sortedChannels.length ? "Next photo" : "Pass", () => deal(round.refs));
     actions.append(save, pass);
 
     function updateControls() {
@@ -5160,7 +5183,8 @@ function renderOddCouple() {
         save.disabled = (!previousId && !round.answer.trim()) || round.saving;
         save.textContent = round.saving ? "Saving…" : previousId ? "Add to connection" : solo ? "Save new connection" : "Save connection";
         pass.disabled = round.saving;
-        for (const button of [...modeButtons, ...chips]) button.disabled = round.saving;
+        for (const button of modeButtons) button.disabled = round.saving;
+        for (const button of chips) button.disabled = round.saving || button.getAttribute("aria-pressed") === "true";
     }
     picker?.addEventListener("change", () => {
         round.connectionId = picker.value;
@@ -5183,22 +5207,14 @@ function renderOddCouple() {
         try {
             const channel = await saveOddCoupleConnection(server, round.answer, round.refs, connectionId);
             round.savedChannelId = channel.id;
-            round.notice = `Saved in Connections → ${channel.name}.`;
-            if (state.isUnlocked) renderChannels();
-            if (state.oddCouple?.[mode] === round && state.activeServerId === server.id) {
-                if (solo) {
-                    try {
-                        const next = await draw(round.refs);
-                        if (state.oddCouple?.[mode] !== round) return;
-                        if (next.refs) setRound(next.refs, { channelId: channel.id, refs: round.refs, notice: round.notice });
-                        else round.notice += " " + next.notice;
-                    } catch (error) {
-                        console.warn("Could not draw another photo:", error);
-                        round.notice += " Couldn’t check for another unsorted photo.";
-                    }
-                }
-                if (isCurrentView()) showRound();
+            if (solo) {
+                round.sortedChannels = [...new Set([...sortedChannels, channel.id])];
+                round.answer = "";
             }
+            round.notice = `Saved in Connections → ${channel.name}.`;
+            round.saving = false;
+            if (state.isUnlocked) renderChannels();
+            if (state.oddCouple?.[mode] === round && isCurrentView()) showRound();
         } catch (error) {
             console.warn("Could not save the connection:", error);
             status.textContent = error.message || "Couldn’t save the connection. Try again.";
@@ -5208,16 +5224,8 @@ function renderOddCouple() {
         }
     }
     form.append(fields, actions, status);
-    if (round.lastSaved) {
-        const receipt = uiNode("div", null, "oddCoupleLastSort");
-        const open = photoEditorButton("Open last connection", () => openView("channel", round.lastSaved.channelId));
-        const tagAgain = photoEditorButton("Sort previous photo again", () => {
-            if (round.saving) return;
-            setRound(round.lastSaved.refs);
-            showRound();
-        });
-        receipt.append(open, tagAgain);
-        form.appendChild(receipt);
+    if (solo && round.savedChannelId) {
+        form.appendChild(photoEditorButton("Open last connection", () => openView("channel", round.savedChannelId)));
     }
     page.append(heading, grid, form);
     updateControls();
@@ -10125,8 +10133,6 @@ function renderDutchAuctionControls(game, controls, available) {
 }
 
 const STAMINA_MAX = 100;
-const STAMINA_PRESSURE_COST = 15;
-const STAMINA_PRESSURE_DRAIN = 25;
 const STAMINA_LEVELS = ["Out", "Low", "Fading", "Steady", "Strong"];
 
 function staminaLevel(stamina) {
@@ -10301,21 +10307,6 @@ async function reopenStaminaControl() {
         state.staminaOpening = false;
         if (state.isUnlocked && getStaminaRun()?.id === run.id && getStaminaRun() !== run) render();
     }
-}
-
-async function useStaminaPressure(run, targetId) {
-    await saveAuctionChanges(() => {
-        const { serverId } = run;
-        if (getStaminaRun(serverId) !== run || run.phase !== "play" || run.lot) throw new Error("Use Pressure before bidding on the lot.");
-        if (run.pressure || run.stamina.john <= STAMINA_PRESSURE_COST) throw new Error("Pressure requires more than 15 stamina and can be used once per run.");
-        const target = run.people.find(person => person.id === targetId && person.id !== "john");
-        if (!target || run.stamina[targetId] <= 0) throw new Error("Choose an opponent who still has stamina.");
-
-        const drained = Math.min(STAMINA_PRESSURE_DRAIN, run.stamina[targetId]);
-        const stamina = { ...run.stamina, john: run.stamina.john - STAMINA_PRESSURE_COST, [targetId]: run.stamina[targetId] - drained };
-        const pressure = { targetId, name: target.name, drained };
-        return staminaRunPatch(serverId, { ...run, stamina, pressure }, state.structure.settings);
-    });
 }
 
 function createStaminaLot(run, opponents) {
@@ -10613,8 +10604,7 @@ function renderStaminaAuction() {
         return;
     }
     const lot = run.lot;
-    const opponents = run.people.filter(person => person.id !== "john" && run.stamina[person.id] > 0);
-    const solo = !lot && opponents.length === 0;
+    const solo = !lot && !run.people.some(person => person.id !== "john" && run.stamina[person.id] > 0);
     const table = lot || { order: ["john"], turnIndex: 0, passed: [] };
     const nextId = table.order[table.turnIndex];
     const profiles = new Map(getAuctionBidders(serverId).map(bidder => [bidder.id, bidder]));
@@ -10683,22 +10673,6 @@ function renderStaminaAuction() {
             }));
             controls.appendChild(manual);
         }
-    }
-    if (run.pressure) {
-        controls.appendChild(uiNode("p", `Pressure used on ${run.pressure.name}.`));
-    } else if (!solo && !lot) {
-        const tools = uiNode("fieldset");
-        tools.appendChild(uiNode("legend", "Pressure · once per run"));
-        const target = uiNode("select");
-        for (const { id, name } of opponents) {
-            target.add(new Option(`${name} · ${STAMINA_LEVELS[staminaLevel(run.stamina[id])]}`, id));
-        }
-        photoEditorField(tools, "Opponent", target);
-        const pressure = photoEditorButton(`Use Pressure · spend ${STAMINA_PRESSURE_COST} stamina`, () => void act(() => useStaminaPressure(run, target.value)));
-        pressure.disabled = run.stamina.john <= STAMINA_PRESSURE_COST;
-        tools.append(pressure, uiNode("small", `Drains up to ${STAMINA_PRESSURE_DRAIN} stamina from the selected opponent.`));
-        if (pressure.disabled) tools.appendChild(uiNode("small", "You need at least 16 stamina to use Pressure."));
-        controls.appendChild(tools);
     }
     controls.appendChild(status);
     page.append(figure, controls);
@@ -22133,7 +22107,7 @@ function findAttachment(ref) {
     return null;
 }
 
-function renderMessage(message, sourceChannelId = state.activeChannelId) {
+function renderMessage(message, sourceChannelId = state.activeChannelId, seenConnectionPhotos = null) {
     const article = document.createElement("article");
     article.className = `message ${message.pinned ? "pinned" : ""}`;
     article.dataset.messageId = message.id;
@@ -22204,7 +22178,7 @@ function renderMessage(message, sourceChannelId = state.activeChannelId) {
     const roulette = getRouletteCard(message);
     if (roulette) article.appendChild(renderSavedRouletteCard(message, sourceChannelId, roulette));
     else renderAttachments(message.attachments, message, sourceChannelId).forEach((attachment) => article.appendChild(attachment));
-    const linkedPhotos = renderLinkedPhotoReferences(message, getChannelCategory(sourceChannelId)?.isConnectionsCategory);
+    const linkedPhotos = renderLinkedPhotoReferences(message, getChannelCategory(sourceChannelId)?.isConnectionsCategory, seenConnectionPhotos);
     if (linkedPhotos) article.appendChild(linkedPhotos);
 
     const url = firstURL(message.text);
@@ -22331,11 +22305,44 @@ function renderPhotoReactions(element, ref, message, includePost = false) {
     if (reactions) { reactions.classList.add("photoReactions"); element.appendChild(reactions); }
 }
 
-function renderLinkedPhotoReferences(message, connection = false) {
+function resolveLinkedPhoto(ref, connection) {
+    const attachment = findAttachment(ref), location = state.relocatedMessages.get(ref.messageId);
+    const channel = getChannelById(location?.channelId || ref.channelId);
+    if (!attachment || (connection && (!channel || channel.hidden || getChannelCategory(channel.id)?.hidden || !shouldShowAttachment(attachment)))) return null;
+    return { attachment, location, channel };
+}
+
+function connectionAttachmentKeys(channelId, messages) {
+    const keys = new Set();
+    for (const message of messages) {
+        for (const attachment of message.attachments || []) {
+            if (attachment.type?.startsWith("image/") && shouldShowAttachment(attachment)) {
+                keys.add(auctionPhotoKey({ channelId, messageId: message.id, attachmentId: attachment.id }));
+            }
+        }
+    }
+    return keys;
+}
+
+function countConnectionPhotos(channelId, messages) {
+    const keys = connectionAttachmentKeys(channelId, messages);
+    for (const message of messages) {
+        for (const ref of message.linkedPhotoRefs || []) {
+            const key = auctionPhotoKey(ref);
+            if (!keys.has(key) && resolveLinkedPhoto(ref, true)) keys.add(key);
+        }
+    }
+    return keys.size;
+}
+
+function renderLinkedPhotoReferences(message, connection = false, seen = null) {
     const gallery = (message.linkedPhotoRefs || []).flatMap(ref => {
-        const attachment = findAttachment(ref), location = state.relocatedMessages.get(ref.messageId);
-        const channel = getChannelById(location?.channelId || ref.channelId);
-        if (!attachment || (connection && (!channel || channel.hidden || getChannelCategory(channel.id)?.hidden || !shouldShowAttachment(attachment)))) return [];
+        const key = auctionPhotoKey(ref);
+        if (seen?.has(key)) return [];
+        const photo = resolveLinkedPhoto(ref, connection);
+        if (!photo) return [];
+        seen?.add(key);
+        const { attachment, location, channel } = photo;
         const source = (state.messagesByChannel.get(channel?.id || ref.channelId) || []).find(item => item.id === ref.messageId) || location?.message;
         return [{ ref: { ...ref, channelId: channel?.id || ref.channelId }, attachment,
             alt: attachment.note || attachment.name || "Linked photo", channelName: channel?.name || "channel", date: source?.createdAt, tags: source?.tags || [] }];
