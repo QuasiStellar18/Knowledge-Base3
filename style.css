@@ -9010,16 +9010,7 @@ body.activityViewOpen #mobileQuickActions {grid-template-columns:repeat(2,minmax
     overflow-wrap: anywhere;
 }
 .oddCoupleConnectionChips button:hover:not(:disabled) { border-color: var(--accent); }
-.oddCoupleLastSort { display: flex; flex-wrap: wrap; gap: 6px 14px; }
-.oddCoupleLastSort button {
-    min-height: 34px;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--muted);
-    font-size: .875rem;
-    text-decoration: underline;
-}
+.oddCoupleConnectionChips button[aria-pressed="true"] { border-color: var(--accent); opacity: .85; }
 @media (max-width: 640px) {
     .oddCouplePair img { height: clamp(120px, 28dvh, 270px); }
     .oddCoupleFields { grid-template-columns: minmax(0, 1fr); }
