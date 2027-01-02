@@ -83,7 +83,7 @@ const UNLOCK_SESSION_KEY = "knowledgeDiscordUnlocked";
 const MAX_LOCAL_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_LOCAL_IMAGES_PER_SEND = 12;
 const IMAGE_DRAFT_WHEEL_SPIN_MS = 1800;
-const APP_BUILD_VERSION = "224";
+const APP_BUILD_VERSION = "225";
 const AUCTION_BLACK_HEART = "🖤";
 const AUCTION_BLACK_HEART_BASE_CENTS = 2400;
 const AUCTION_BLACK_HEART_CASH_PER_LOT = 3;
@@ -1237,6 +1237,258 @@ function organizeShelves(server) {
     dialog.append(save);
 }
 
+function angelNominations(server=getActiveServer()) {
+    return (state.structure.settings.angelNominations || []).filter(entry=>entry.serverId===server.id);
+}
+function angelAction(ref,server=getChannelServer(ref.channelId)) {
+    const match=entry=>entry.serverId===server.id && auctionPhotoKey(entry.ref)===auctionPhotoKey(ref);
+    const nominated=server && angelNominations(server).some(match);
+    const button=photoEditorButton(nominated?"Remove from 😇 #angels":"Nominate for 😇 #angels",async()=>{
+        if(!server || !state.isUnlocked || server!==getActiveServer()) return;
+        if(nominated && !confirm("Remove this nomination from #angels? The original photo will stay in its channel.")) return;
+        button.disabled=true;
+        try {
+            await saveAuctionChanges(()=>{
+                const entries=state.structure.settings.angelNominations || [];
+                if(nominated) return {angelNominations:entries.filter(entry=>!match(entry))};
+                if(entries.some(match)) return {};
+                return {angelNominations:[{serverId:server.id,ref:{...ref},nominatedAt:new Date().toISOString()},...entries]};
+            });
+            if(server!==getActiveServer() || !state.isUnlocked) return;
+            if(state.activeView.type==="angels") renderMessages();
+            else if(button.isConnected) button.replaceWith(angelAction(ref));
+            uiNotice(nominated?"Removed from #angels":"Nominated for 😇 #angels");
+        } catch {
+            uiNotice("Couldn’t save the Angels nomination. Try again.");
+        } finally { button.disabled=false; }
+    });
+    button.className="angelAction";
+    return button;
+}
+function paradiseEntrance(dialog,server) {
+    const section=uiNode("section",null,"paradiseEntrance");
+    const channel=photoEditorButton("😇  #angels",()=>{
+        if(!state.isUnlocked || server!==getActiveServer()) return;
+        dialog.close();
+        void openView("angels","angels","paradise");
+    });
+    section.append(uiNode("h3","Paradise"),channel);
+    return section;
+}
+function renderAngels() {
+    const page=uiNode("section",null,"angelsPage");
+    const entries=angelNominations(), view=state.activeView;
+    page.append(uiNode("small","P A R A D I S E"),uiNode("h2","😇  #angels"));
+    if(!entries.length) page.append(uiNode("p","Open a photo’s actions and choose “Nominate for 😇 #angels” to place it here."));
+    else {
+        const photos=islandPhotos();
+        const index=view.index=Math.max(0,Math.min(view.index||0,entries.length-1));
+        const entry=entries[index], photo=photos.get(auctionPhotoKey(entry.ref));
+        const nav=uiNode("nav");
+        const step=delta=>{view.index+=delta;renderMessages();els.messages.scrollTop=0};
+        const previous=photoEditorButton("Previous",()=>step(-1)), next=photoEditorButton("Next",()=>step(1));
+        previous.disabled=!index;
+        next.disabled=index===entries.length-1;
+        nav.append(previous,uiNode("span",(index+1)+" of "+entries.length),next);
+        page.append(nav);
+        if(photo) page.append(islandPreview(photo),uiNode("p","#"+photo.channelName+" · Nominated "+formatDate(entry.nominatedAt)),createAuctionSourceButton(photo.ref));
+        else page.append(uiNode("p","This photo is no longer available."));
+        page.append(angelAction(photo?.ref||entry.ref,getActiveServer()));
+    }
+    els.messages.append(page);
+}
+
+function islandLetters(id=getActiveServer()?.id) {
+    return state.structure.settings.islandLetters?.[id] || [];
+}
+function islandMailPatch(id,letters) {
+    return {islandLetters:{...state.structure.settings.islandLetters,[id]:letters}};
+}
+function islandPhotos() {
+    const photos=new Map(), log=personalLog().photos;
+    for(const photo of personalPhotos()) {
+        const {ref,message}=photo, key=auctionPhotoKey(ref);
+        photos.set(key,{...photo,key,views:log[key]?.views||0,
+            heart:hasChannelReaction(getPhotoReactionEmojis(ref,message),"❤️"),
+            channelName:getChannelById(ref.channelId)?.name || "Archive"});
+    }
+    return photos;
+}
+function composeIslandLetter(sender,photos,letters,day) {
+    const sent=new Set(letters.map(l=>auctionPhotoKey(l.ref)));
+    const favorites=new Set([...photos.values()].filter(p=>p.heart).map(p=>p.ref.channelId));
+    let pick, best=-Infinity;
+    for(const photo of photos.values()) {
+        if(sent.has(photo.key)) continue;
+        const interest=auctionInterestMatches(sender,photo.ref,photo.message);
+        const familiar=favorites.has(photo.ref.channelId);
+        const score=4*(interest.factor-1)+Number(familiar)-2*Number(photo.heart)-Math.log1p(photo.views)+Math.random();
+        if(score>best) {
+            best=score;
+            pick={photo,familiar,reason:interest.matches.sort((a,b)=>b.weight-a.weight)[0]};
+        }
+    }
+    if(!pick) return null;
+    const {photo,familiar,reason}=pick;
+    const intro={
+        Bold:"I'd put my last bid on this one.",
+        Careful:"I took my time looking through the collection. This is the one I kept coming back to.",
+        Unpredictable:"I almost sent you something else. Then I found this.",
+        Balanced:"Of everything I looked through today, this is the one I wanted you to see."
+    }[sender.strategy?.name] || "I set aside a photograph for you today.";
+    const detail=reason?.kind==="tags" ? "You know how much I like the “"+reason.key+"” tag." :
+        reason?.kind==="emojis" ? "The "+reason.key+" caught my eye." :
+        reason ? "I always linger in #"+photo.channelName+"." : "I found it in #"+photo.channelName+".";
+    const ending=photo.heart ? "It's already in your garden. I thought you might like another look." :
+        familiar ? "You've picked roses from this channel before. Would you give this one a place beside them?" :
+        photo.views ? "I'm curious whether it feels different to you this time." : "Will you take a first look and tell me if you see what I see?";
+    return {day,senderId:sender.id,senderName:sender.name,ref:photo.ref,body:[intro,detail,ending].join(" "),read:false};
+}
+const islandDeliveries=new Map();
+const islandLoads=new WeakMap();
+function loadIslandMessages(server) {
+    if(!islandLoads.has(server)) islandLoads.set(server,ensureServerMessagesLoaded(server).finally(()=>islandLoads.delete(server)));
+    return islandLoads.get(server);
+}
+function deliverIslandLetter(server) {
+    const id=server.id, day=personalDay();
+    if(islandDeliveries.has(id)) return islandDeliveries.get(id);
+    if(islandLetters(id).some(l=>l.day===day) || !getSeasonAuctionBidders(id).length) return Promise.resolve();
+    const delivery=(async()=>{
+        await loadIslandMessages(server);
+        if(!state.isUnlocked || getActiveServer()!==server) return;
+        const letters=islandLetters(id);
+        const lastSent=b=>letters.find(l=>l.senderId===b.id)?.day || "";
+        const sender=getSeasonAuctionBidders(id).sort((a,b)=>lastSent(a).localeCompare(lastSent(b)))[0];
+        if(!sender) return;
+        const letter=composeIslandLetter(sender,islandPhotos(),letters,day);
+        if(letter) await saveAuctionChanges(()=>{
+            const current=islandLetters(id);
+            return current.some(l=>l.day===day) ? {} : islandMailPatch(id,[letter,...current]);
+        });
+    })().finally(()=>islandDeliveries.delete(id));
+    islandDeliveries.set(id,delivery);
+    return delivery;
+}
+function islandTabs(dialog=null) {
+    const nav=uiNode("nav",null,"islandTabs");
+    for(const [type,title] of [["roseGarden","Rose Garden"],["loveLetters","Love Letters"]]) {
+        const button=photoEditorButton(title,()=>{
+            dialog?.close();
+            void openView(type,type,"island");
+        });
+        if(!dialog && state.activeView.type===type) button.setAttribute("aria-current","page");
+        if(type==="loveLetters") {
+            const count=islandLetters().filter(l=>!l.read).length;
+            if(count) button.append(uiNode("small",count+" unread"));
+        }
+        nav.append(button);
+    }
+    return nav;
+}
+function islandPreview(photo) {
+    const button=photoEditorButton("",()=>openImageViewer(photo.attachment,photo.channelName,[{
+        ref:photo.ref,attachment:photo.attachment,channelName:photo.channelName,
+        date:photo.createdAt,tags:photo.message.tags
+    }]));
+    button.className="islandPreview";
+    const img=document.createElement("img");
+    img.loading="lazy";
+    img.alt="View photo from #"+photo.channelName;
+    setRenderedImageSource(img,photo.attachment,{ref:photo.ref});
+    button.append(img);
+    return button;
+}
+function gardenRose(stage) {
+    const rose=uiNode("span",null,"gardenRose");
+    rose.setAttribute("aria-hidden","true");
+    // Unfurl an extra ring of petals at each milestone.
+    const petals=Array.from({length:stage*5},(_,i)=>{
+        const ring=stage-Math.floor(i/5);
+        return '<path transform="rotate('+(72*i+ring*32)+') scale('+(0.48+ring*.17)+')" fill="'+["","#be2047","#982244","#721a3b"][ring]+'" d="M0 6 Q-33 -11 -15 -24 Q0 -34 15 -24 Q28 -7 0 6Z"/>';
+    });
+    rose.innerHTML='<svg viewBox="0 0 76 104" fill="none" stroke="#ffcead" stroke-width="1.4"><path d="M38 53Q45 68 34 101M40 84Q35 61 10 65Q14 82 40 84M40 74Q45 53 67 56Q61 71 40 74" fill="#405444"/><g transform="translate(38 36)">'+petals.join("")+'<path fill="#d83959" d="M0 20Q-23 -7 -5 -16Q14 -21 12 -3Q12 12 0 20ZM-10 -10Q11 -4 0 16M10 -12Q0 -11 -2 -4"/></g></svg>';
+    return rose;
+}
+function renderRoseGarden(page,photos) {
+    const view=state.activeView, roses=[...photos.values()].filter(p=>p.heart);
+    page.append(uiNode("h2","The Rose Garden"),uiNode("p","A red heart plants a rose. Open the photo full screen to watch it bloom at 1, 3 and 6 visits."));
+    if(!roses.length) return page.append(uiNode("p","Give a photo a ❤️ to plant your first rose."));
+    const toolbar=uiNode("div",null,"roseTools");
+    toolbar.append(uiNode("strong",roses.length+" planted  ·  "+roses.filter(p=>p.views>=6).length+" in full bloom"));
+    for(const label of ["Newest","Most visited","Least visited"]) {
+        const b=photoEditorButton(label,()=>{view.order=label;view.limit=24;renderMessages()});
+        b.setAttribute("aria-pressed",String(label===(view.order||"Newest")));
+        toolbar.append(b);
+    }
+    if(view.order==="Most visited") roses.sort((a,b)=>b.views-a.views);
+    if(view.order==="Least visited") roses.sort((a,b)=>a.views-b.views);
+    const grid=uiNode("div",null,"roseGrid"), limit=view.limit||24;
+    for(const photo of roses.slice(0,limit)) {
+        const stage=[1,3,6].filter(n=>photo.views>=n).length;
+        const card=uiNode("article"), info=uiNode("div");
+        info.append(uiNode("strong",["Bud","Opening","Blossom","Full bloom"][stage]),
+            uiNode("small","#"+photo.channelName+" · "+photo.views+(photo.views===1?" visit":" visits")),
+            createAuctionSourceButton(photo.ref),angelAction(photo.ref));
+        card.append(islandPreview(photo),gardenRose(stage),info);
+        grid.append(card);
+    }
+    page.append(toolbar,grid);
+    if(roses.length>limit) page.append(photoEditorButton("Show more roses",()=>{
+        const y=els.messages.scrollTop;
+        view.limit=limit+24;renderMessages();els.messages.scrollTop=y;
+    }));
+}
+function renderLoveLetters(page,photos) {
+    const view=state.activeView, id=getActiveServer().id, letters=islandLetters(id);
+    page.append(uiNode("h2","Love Letters"),uiNode("p","A personal recommendation on each day you visit Love Island, while there are new photos to send."));
+    if(view.mailError) page.append(uiNode("p","Couldn’t save today’s letter. Reopen Love Letters to retry."));
+    else if(!getSeasonAuctionBidders(id).length) page.append(uiNode("p","Activate an auction personality to receive new letters."));
+    else if(!letters.some(l=>l.day===personalDay())) page.append(uiNode("p","No new photos to send. Add a photo to a visible channel for a new recommendation."));
+    for(const letter of letters) {
+        const envelope=uiNode("article",null,"islandLetter");
+        const open=view.letterDay===letter.day;
+        const seal=photoEditorButton("",async()=>{
+            if(letter.read===false) {
+                seal.disabled=true;
+                try {
+                    await saveAuctionChanges(()=>islandMailPatch(id,islandLetters(id).map(l=>l.day===letter.day?{...l,read:true}:l)));
+                } catch {
+                    seal.disabled=false;
+                    return uiNotice("Couldn’t save your place. Try opening the letter again.");
+                }
+            }
+            if(view!==state.activeView || !state.isUnlocked) return;
+            view.letterDay=open?null:letter.day;
+            renderMessages();
+            if(!open) els.messages.querySelector(".islandLetter [aria-expanded=true]")?.scrollIntoView({block:"start"});
+        });
+        seal.setAttribute("aria-expanded",String(open));
+        seal.append(uiNode("strong",letter.senderName),uiNode("small",new Date(letter.day+"T12:00:00").toLocaleDateString(undefined,{dateStyle:"medium"})),
+            uiNode("span",open?"Fold":letter.read?"Read again":"Unseal"));
+        envelope.append(seal);
+        if(open) {
+            const photo=photos.get(auctionPhotoKey(letter.ref));
+            const note=uiNode("div",null,"letterPaper"), text=uiNode("div");
+            text.append(uiNode("i","Dear John,"),uiNode("p",photo?letter.body:"This photograph is no longer available."),uiNode("i","— "+letter.senderName));
+            if(photo) {
+                note.append(islandPreview(photo));
+                text.append(createAuctionSourceButton(photo.ref),angelAction(photo.ref));
+            }
+            note.append(text);
+            envelope.append(note);
+        }
+        page.append(envelope);
+    }
+}
+function renderIslandPage() {
+    const page=uiNode("section",null,"islandPage");
+    page.append(islandTabs());
+    if(state.activeView.type==="roseGarden") renderRoseGarden(page,islandPhotos());
+    else renderLoveLetters(page,islandPhotos());
+    els.messages.append(page);
+}
+
 function islandReactions(server,dialog) {
     const section=uiNode("section",null,"islandReactions");
     const featured=[["❤️","Red heart"],["🖤","Black heart"],["❤️‍🔥","Flaming heart"],["🔥","Flame"]];
@@ -1248,8 +1500,24 @@ function islandReactions(server,dialog) {
     function link(emoji,label) {
         const button=photoEditorButton("",()=>{
             if(getActiveServer()!==server || !state.isUnlocked) return;
-            dialog.close();
-            openView("emoji",emoji,"island");
+            if(dialog.dataset.opening) return;
+            dialog.dataset.opening="true";
+            button.setAttribute("aria-busy","true");
+            const title=button.querySelector("strong");
+            title.textContent="Opening…";
+            void loadIslandMessages(server).then(()=>{
+                if(!dialog.open || getActiveServer()!==server || !state.isUnlocked) return;
+                dialog.close();
+                state.search="";
+                els.searchInput.value="";
+                state.visibleMessageLimit=100;
+                return openView("emoji",emoji,"island");
+            }).catch(error=>{
+                delete dialog.dataset.opening;
+                button.removeAttribute("aria-busy");
+                title.textContent="Retry "+label;
+                console.warn("Unable to open reaction channel",error);
+            });
         });
         button.append(uiNode("span",emoji),uiNode("strong",label));
         button.setAttribute("aria-label",emoji+" "+label);
@@ -1260,7 +1528,7 @@ function islandReactions(server,dialog) {
         if(!more.open || list.childElementCount) return;
         list.textContent="Loading reactions…";
         try {
-            await ensureServerMessagesLoaded(server);
+            await loadIslandMessages(server);
             if(!dialog.open || getActiveServer()!==server || !state.isUnlocked)return;
             const others=new Set(getReactionEmojis().map(reactionChannelKey));
             for(const [emoji] of featured) others.delete(emoji);
@@ -1283,13 +1551,77 @@ function hasChannelReaction(values,emoji) {
     return false;
 }
 
+// Static, seeded landscapes keep the descent consistent on repeat visits.
+function underworldLandscape(part) {
+    const canvas=document.createElement("canvas");
+    canvas.width=1200; canvas.height=1100;
+    const ctx=canvas.getContext("2d");
+    let seed=875+Number(part);
+    const random=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
+    const rect=(x,y,w,h,color)=>{ctx.fillStyle=color;ctx.fillRect(x,y,w,h)};
+    function glow(x,y,r,color) {
+        const g=ctx.createRadialGradient(x,y,0,x,y,r);
+        g.addColorStop(0,color);g.addColorStop(1,"transparent");
+        rect(x-r,y-r,r*2,r*2,g);
+    }
+    const surface=part==="01", fault=part==="02";
+    rect(0,0,1200,1100,"#100e14");
+    glow(600,690,880,surface?"#b66a4c":"#ab230a");
+    glow(600,800,480,fault?"#ff6930":"#ffac54");
+    if(surface) {
+        glow(600,260,280,"#e08653");
+        ctx.beginPath();ctx.arc(600,260,92,0,Math.PI*2);
+        ctx.fillStyle="#151015";ctx.fill();ctx.strokeStyle="#ffb568";ctx.lineWidth=3;ctx.stroke();
+    }
+    for(let i=0;i<650;i++) rect(1200*random(),920*random(),random()*260,random()*5,"#180f1510");
+    for(let layer=0;layer<7;layer++) {
+        const color=["#56241e","#411c1b","#301519","#251319","#1b1014","#120e12","#0c0a0e"][layer];
+        const base=680+layer*69;
+        for(const side of [-1,1]) {
+            let drift=0;
+            for(let x=0;x<=600;x+=3) {
+                drift=drift*.95+random()*16-8;
+                const slope=fault ? 1.8 : surface ? 0.48 : 0.7;
+                const y=base-x*slope+drift+35*Math.sin(x/46+layer)+random()*12;
+                const left=600+side*x;
+                rect(left,y,4,1100,color);
+                if(!surface && random()<.2) rect(left,y,1,random()*150,"#d4643020");
+            }
+        }
+        if(!surface && !fault && layer===2) {
+            for(let i=0;i<95;i++) {
+                const x=380+random()*440, w=5+random()*22;
+                const y=775-random()*155-Math.abs(x-600)*.34;
+                rect(x,y,w,870-y,color);
+                ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x+w*.5,y-w*random()*6);ctx.lineTo(x+w,y);ctx.fill();
+                for(let k=0;k<4;k++) rect(x+w*.42,y+random()*110,2,5,"#ff944999");
+            }
+            rect(563,651,74,200,color);
+            glow(600,814,110,"#f6510b");
+            rect(586,747,28,90,"#ffb55d");
+        }
+        if(!surface && layer>2) {
+            const end=base+70;
+            for(let y=base;y<end;y+=2) {
+                const width=(y-800)*.34;
+                rect(600+width*(Math.sin(y/32)*.7-random()*.55),y,width*random()+2,2,random()<.1?"#ffac55":"#a33010");
+            }
+        }
+    }
+    for(let i=0;i<16000;i++) rect(random()*1200,random()*1100,2,2,"#ffd6b309");
+    if(!surface) for(let i=0;i<370;i++) rect(random()*1200,random()*1100,random()*2,random()*4,"#ffa65f77");
+    return canvas;
+}
+
 function openStage(server,id) {
     if (!state.isUnlocked || server!==getActiveServer()) return;
     const island=id==="island", travel=island||id==="underworld";
     const name=SHELVES.find(item=>item[0]===id)[1];
     const dialog=uiDialog(name);
     if(travel) dialog.addEventListener("close",()=>{
-        if (getActiveServer()===server && passageHost) passageHost.scrollTop=passageMargin;
+        if (getActiveServer()===server && passageHost) {
+            passageHost.scrollTop=island ? passageMargin : Math.max(passageMargin,passageHost.scrollHeight-passageHost.clientHeight-passageMargin);
+        }
     },{once:true});
     dialog.dataset.scene=id;
     dialog.classList.add("stageGate");
@@ -1312,7 +1644,7 @@ function openStage(server,id) {
             button.className="islandHall";
             directory.append(button);
         }
-        directory.append(islandReactions(server,dialog));
+        directory.append(islandTabs(dialog),islandReactions(server,dialog));
     }
     const categories=server.categories.filter(c=>!c.hidden && onStage(c,id));
     for(const category of categories) {
@@ -1359,22 +1691,55 @@ function openStage(server,id) {
                 ornament.append(petal);
             }
         }
+        if(!island) ornament.append(underworldLandscape(number));
         const copy=uiNode("div",null,"gateCopy");
         copy.append(uiNode("small",(island?"LOVE ISLAND":"UNDERWORLD")+"   /   "+number),uiNode("h3",title),uiNode("p",caption),uiNode("b",island?"↑":"↓"));
         chapter.append(ornament,copy);
         if(island) passage.prepend(chapter); else passage.append(chapter);
     }
-    if(island) viewport.append(directory,passage); else viewport.append(passage,directory);
+    const paradise=island ? paradiseEntrance(dialog,server) : null;
+    if(island) viewport.append(paradise,directory,passage); else viewport.append(passage,directory);
     const progress=uiNode("progress");
     progress.max=1;
     progress.setAttribute("aria-label","Distance to "+name);
     dialog.querySelector("header").after(progress);
+    let mailRequested=false, returning=false;
     function sync() {
+        if(!dialog.open) return;
         const distance=island ? viewport.scrollHeight-viewport.clientHeight-viewport.scrollTop : viewport.scrollTop;
+        if(distance>100) returning=true;
+        if(returning && distance<=4) {
+            dialog.close();
+            return;
+        }
+        if(paradise) {
+            const inParadise=viewport.scrollTop<paradise.offsetHeight-viewport.clientHeight*.5;
+            paradise.inert=!inParadise;
+            dialog.querySelector("header h2").textContent=inParadise?"Paradise":name;
+            dialog.classList.toggle("inParadise",inParadise);
+        }
         const required=passage.offsetHeight-viewport.clientHeight;
         progress.value=distance/Math.max(1,required);
         directory.inert=distance < required-2;
+        if(island && !directory.inert && !mailRequested) {
+            mailRequested=true;
+            void deliverIslandLetter(server).then(()=>{
+                if(dialog.open && server===getActiveServer()) directory.querySelector(".islandTabs")?.replaceWith(islandTabs(dialog));
+            }).catch(error=>console.warn("Love letter delivery failed",error));
+        }
     }
+    // Also allow reversing immediately, before the first chapter has moved.
+    function reverseAtEdge(delta) {
+        const atEntry=island ? viewport.scrollHeight-viewport.clientHeight-viewport.scrollTop<=4 : viewport.scrollTop<=4;
+        if(dialog.open && atEntry && (island ? delta>0 : delta<0)) dialog.close();
+    }
+    let touchY=0;
+    viewport.addEventListener("wheel",event=>reverseAtEdge(event.deltaY),{passive:true});
+    viewport.addEventListener("touchstart",event=>{touchY=event.touches[0].clientY},{passive:true});
+    viewport.addEventListener("touchmove",event=>{
+        const delta=touchY-event.touches[0].clientY;
+        if(Math.abs(delta)>36) reverseAtEdge(delta);
+    },{passive:true});
     viewport.addEventListener("scroll",sync,{passive:true});
     viewport.focus({preventScroll:true});
     if(island) viewport.scrollTop=viewport.scrollHeight;
@@ -1383,7 +1748,7 @@ function openStage(server,id) {
 
 // The ordinary channel list sits between two unlabelled scroll margins.
 // Use a single vertical scroll surface for the entire sidebar on phones and desktops.
-const passageMargin=208;
+const passageMargin=620;
 let passageHost=null;
 function detachPassages() {
     if (!passageHost) return 0;
@@ -1411,8 +1776,8 @@ function checkPassage(event) {
     const host=event.currentTarget;
     if (host!==passageHost || !state.isUnlocked || host.clientHeight===0 || document.querySelector("dialog[open]")) return;
     const fromBottom=host.scrollHeight-host.clientHeight-host.scrollTop;
-    const up=host.scrollTop<60;
-    if (!up && fromBottom>=60) return;
+    const up=host.scrollTop<24;
+    if (!up && fromBottom>=24) return;
     host.scrollTop=passageMargin;
     openStage(getActiveServer(),up?"island":"underworld");
 }
@@ -2342,6 +2707,14 @@ async function openView(type, id, stageId = "") {
             try { await saveAuctionChanges({ auctionBidders: (state.structure.settings.auctionBidders || []).map((item) => item.id === id ? seeded : item) }); }
             catch (error) { console.warn("Could not save the initial bidder personality:", error); }
         }
+    } else if(type==="angels") {
+        await loadIslandMessages(getActiveServer());
+    } else if (type === "roseGarden" || type === "loveLetters") {
+        const view=state.activeView, server=getActiveServer();
+        await loadIslandMessages(server);
+        if(view!==state.activeView || !state.isUnlocked) return;
+        try { await deliverIslandLetter(server); }
+        catch { view.mailError=true; }
     } else if (type === "thisOrThat") {
         await ensureServerMessagesLoaded();
     } else if (["adventureEditor", "adventurePlay"].includes(type)) {
@@ -2424,7 +2797,7 @@ function renderHeader() {
     const channel = getActiveChannel();
     const categoryScene = getActiveCategory();
     const linkedScene = state.activeView.stageId;
-    document.body.dataset.scene = state.activeView.type === "emoji" ? "island" : state.activeView.type !== "channel" ? "" : channel?.isHallOfFameChannel ? "island"
+    document.body.dataset.scene = state.activeView.type==="angels" ? "paradise" : ["emoji","roseGarden","loveLetters"].includes(state.activeView.type) ? "island" : state.activeView.type !== "channel" ? "" : channel?.isHallOfFameChannel ? "island"
         : linkedScene && categoryScene && onStage(categoryScene,linkedScene) ? linkedScene : categoryScene?.stage || "";
     const showTabs = !getActiveServer()?.isLanding && state.ready && state.isUnlocked && state.activeView.type === "channel" && Boolean(channel) && !isGalleryChannel(channel);
     const rankingsOpen = showTabs && isChannelPhotoRankingsOpen();
@@ -2443,7 +2816,7 @@ function renderHeader() {
         : state.activeView.type === "randomArray"
             ? "Random array note"
             : "Random note";
-    const compareAvailable = !["games","photoGame"].includes(state.activeView.type) && state.ready && state.isUnlocked && !rankingsOpen && !["settings", "stats", "focusSession", "rouletteSlideshow", "imageDraft", "channelQuiz", "adventureStudio", "adventureEditor", "adventureMap", "adventurePlay"].includes(state.activeView.type);
+    const compareAvailable = !["games","photoGame","roseGarden","loveLetters","angels"].includes(state.activeView.type) && state.ready && state.isUnlocked && !rankingsOpen && !["settings", "stats", "focusSession", "rouletteSlideshow", "imageDraft", "channelQuiz", "adventureStudio", "adventureEditor", "adventureMap", "adventurePlay"].includes(state.activeView.type);
     els.comparePhotosBtn.hidden = !compareAvailable;
     els.comparePhotosBtn.disabled = !compareAvailable;
 
@@ -2492,6 +2865,16 @@ function renderHeader() {
         return;
     }
 
+    if(state.activeView.type==="angels") {
+        els.activeTitle.textContent="😇 #angels";
+        els.activeMeta.textContent="Paradise";
+        return;
+    }
+    if (["roseGarden","loveLetters"].includes(state.activeView.type)) {
+        els.activeTitle.textContent=state.activeView.type==="roseGarden"?"Rose Garden":"Love Letters";
+        els.activeMeta.textContent="Love Island";
+        return;
+    }
     if (state.activeView.type === "games" || state.activeView.type === "photoGame") {
         const item = GAME_LIBRARY.find(row=>row[1]===state.activeView.id);
         els.activeTitle.textContent = item?.[2] || "Game library";
@@ -2693,7 +3076,7 @@ function renderHeader() {
 
 function renderMessages() {
     if (state.activeView.type !== "blindAuction" && state.blindAuction.screen === "play" && auctionPacingDelay()) { cancelAuctionAutoTurn(); state.blindAuction.autoPacingPaused = true; }
-    document.body.classList.toggle("activityViewOpen",Object.hasOwn(personalViews,state.activeView.type) || ["games","photoGame"].includes(state.activeView.type));
+    document.body.classList.toggle("activityViewOpen",Object.hasOwn(personalViews,state.activeView.type) || ["games","photoGame","roseGarden","loveLetters","angels"].includes(state.activeView.type));
     document.body.classList.toggle("audioViewOpen", ["audioLibrary", "audioSettings"].includes(state.activeView.type));
     document.body.classList.toggle("personalityGameOpen", state.activeView.type === "personalityGames");
     document.body.classList.toggle("auctionViewOpen", ["blindAuction", "staminaAuction", "auctionSettings", "auctionOwner", "auctionMarketInbox", "auctionEconomy", "auctionBlackHeart", "auctionBlackHeartGuide", "auctionFlamingHeart", "auctionExhibition", "auctionSeasons", "auctionDinner", "auctionCompare", "auctionScrapbook", "relationshipMap", "personalityGames", "punishmentChallenge"].includes(state.activeView.type));
@@ -2739,6 +3122,8 @@ function renderMessages() {
         return;
     }
 
+    if(state.activeView.type==="angels") return renderAngels();
+    if (["roseGarden","loveLetters"].includes(state.activeView.type)) return renderIslandPage();
     if (state.activeView.type === "games") return renderGameLibrary();
     if (state.activeView.type === "photoGame") return renderPhotoGame();
     if (state.activeView.type === "oddCouple") return renderOddCouple();
@@ -2886,7 +3271,8 @@ function renderMessages() {
     }
     const allMessages = getVisibleMessages();
     const focus = state.activeView.type === "channel" && state.sourceFocus?.channelId === state.activeChannelId ? state.sourceFocus : null;
-    const messages = focus ? allMessages.filter((entry) => (entry.message || entry).id === focus.messageId) : allMessages.slice(-state.visibleMessageLimit);
+    const reactions=state.activeView.type==="emoji";
+    const messages = focus ? allMessages.filter((entry) => (entry.message || entry).id === focus.messageId) : reactions ? allMessages.slice(0,state.visibleMessageLimit) : allMessages.slice(-state.visibleMessageLimit);
     if (focus) {
         const back = document.createElement("button"); back.type = "button"; back.className = "focusModeButton"; back.textContent = "Return to latest notes";
         back.addEventListener("click", async () => {
@@ -2910,7 +3296,7 @@ function renderMessages() {
     renderBatchActions();
 
     if (messages.length === 0) {
-        els.messages.appendChild(emptyPanel(state.search ? "No matching notes" : "No notes yet"));
+        els.messages.appendChild(emptyPanel(state.search ? "No matching notes" : reactions ? "No "+state.activeView.id+" reactions yet" : "No notes yet"));
         return;
     }
 
@@ -2953,10 +3339,13 @@ function renderMessages() {
                 renderComposer();
                 return;
             }
+            const y=els.messages.scrollTop;
             state.visibleMessageLimit += 100;
             renderMessages();
+            if(reactions) els.messages.scrollTop=y;
         });
-        els.messages.prepend(older);
+        if(reactions) els.messages.append(older);
+        else els.messages.prepend(older);
     }
 
 }
@@ -3201,10 +3590,13 @@ function openPhotoActionSheet({ message, attachment, channelId, viewerItems, vie
         return button;
     };
     const ref = { channelId, messageId: message.id, attachmentId: attachment.id };
+    const angelNomination=angelAction(ref);
+    angelNomination.addEventListener("click",close);
     card.append(
         title,
         action(attachment.favorite ? "Remove favorite" : "Favorite", () => toggleAttachmentFlag(ref, "favorite")),
         action(isHallOfFameRef(ref) ? "Remove Hall of Fame nomination" : "Nominate for Hall of Fame", () => toggleHallOfFameNomination(ref)),
+        angelNomination,
         action("Add to collection", () => addPhotosToCollection([ref])),
         action("Photo history", () => openAuctionPhotoHistory(ref)),
         action(flamingHeartForPhoto(ref) ? "React to photo" : "React to source post", () => addReaction(message.id, channelId, attachment.id)),
@@ -12937,7 +13329,7 @@ function renderHallOfFameChannel() {
     remove.className = "dangerAction";
     remove.textContent = "Remove nomination";
     remove.addEventListener("click", () => toggleHallOfFameNomination(entry.ref));
-    actions.append(openImage, source, remove);
+    actions.append(openImage, source, angelAction(entry.ref), remove);
     detail.append(title, curator, facts, variantSection, actions);
     exhibit.append(media, detail);
     const rail = document.createElement("div");
@@ -18776,8 +19168,12 @@ function renderPersonalStats(page) {
 }
 function refreshActivityPage() {
     const view=state.activeView;
-    if(["challenges","personal"].includes(view.type)) void auctionChangesQueue.catch(()=>{}).then(()=>{
-        if(state.isUnlocked && view===state.activeView) renderMessages();
+    if(["challenges","personal","roseGarden","loveLetters"].includes(view.type)) void auctionChangesQueue.catch(()=>{}).then(()=>{
+        if(state.isUnlocked && view===state.activeView) {
+            const y=els.messages.scrollTop;
+            renderMessages();
+            els.messages.scrollTop=y;
+        }
     });
 }
 function renderPersonalPage() {
@@ -26440,7 +26836,7 @@ function uiMore() {
 }
 
 function uiPhotoMenu(card, ref) {
-    const [title,fav,hall,collection,history,react,audio,note,blur,hypno,caption,roulette,compare,hide,slides,cancel] = card.children;
+    const [title,fav,hall,angel,collection,history,react,audio,note,blur,hypno,caption,roulette,compare,hide,slides,cancel] = card.children;
     const head = uiNode("header");
     head.append(title,cancel);
     const quick = uiNode("div",null,"uiTabs");
@@ -26448,7 +26844,7 @@ function uiPhotoMenu(card, ref) {
     quick.append(react,fav,photoEditorButton("Info", () => { card.parentElement.remove(); uiPhotoInfo(ref); }));
     const edits = uiGroup("Edit",caption,hypno,roulette,blur,note);
     edits.open = true;
-    card.replaceChildren(head,quick,edits,uiGroup("Organize",collection,compare,hall,hide),uiGroup("More",history,slides,audio));
+    card.replaceChildren(head,quick,edits,uiGroup("Organize",collection,compare,hall,angel,hide),uiGroup("More",history,slides,audio));
 }
 function uiPhotoInfo(ref) {
     const photo = findAttachment(ref), dialog = uiDialog(photo?.note || photo?.name || "Photo info");
