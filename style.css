@@ -9263,13 +9263,6 @@ body[data-scene=underworld] #sendBtn {background:linear-gradient(#c2440b,#901708
 .uiDialog .gateCopy h3 {margin:14px auto 22px}
 .uiDialog .gateCopy p {color:#fff0da;letter-spacing:.05em}
 .gateCopy b {display:block;margin:18px auto 0;border:1px solid #ffddaa80;border-radius:50%;width:42px;line-height:40px;font-size:24px}
-.stageGate[data-scene=underworld] .gatePassage {background:linear-gradient(#0a111c,#70372b 23%,#351708 28%,#11090a 48%,#842208 73%,#e64b07 87%,#3e0f0b)}
-.stageGate[data-scene=underworld] .gateArt {background:radial-gradient(ellipse at center,#160907cb,transparent 60%),repeating-linear-gradient(165deg,transparent 0 65px,#1206052e 68px 78px,#ffb05d1a 80px 85px,transparent 89px 105px)}
-.stageGate[data-scene=underworld] [data-part="01"] .gateArt {background:radial-gradient(circle at 80% 58%,#ffd397 0 3%,#ec825855 4%,transparent 21%),linear-gradient(transparent 70%,#260f09)}
-.stageGate[data-scene=underworld] [data-part="01"] .gateArt:before {content:"";position:absolute;inset:52% 0 0;background:linear-gradient(#120d12,#29150f);clip-path:polygon(0 17%,8% 31%,18% 23%,24% 48%,38% 44%,47% 54%,53% 100%,56% 48%,66% 34%,71% 37%,82% 17%,87% 26%,100% 3%,100% 100%,0 100%)}
-.stageGate[data-scene=underworld] [data-part="02"] .gateArt:before,.stageGate[data-scene=underworld] [data-part="02"] .gateArt:after {content:"";position:absolute;top:0;bottom:0;left:0;width:35%;clip-path:polygon(0 0,81% 0,64% 12%,92% 29%,54% 39%,71% 62%,47% 69%,61% 81%,31% 100%,0 100%);background:repeating-linear-gradient(16deg,#190e10 0 24px,#3f1d13 32px 49px,#9e3712 51px,#240c0a 54px 68px)}
-.stageGate[data-scene=underworld] [data-part="02"] .gateArt:after {left:auto;right:0;transform:scaleX(-1);opacity:.8}
-.stageGate[data-scene=underworld] [data-part="03"] .gateArt {background:var(--inferno) center bottom/100% 42% no-repeat,radial-gradient(circle at 12% 80%,#ffcc59 1px,transparent 2px) 0 0/58px 87px,radial-gradient(ellipse at 51% 44%,#310908 5%,transparent 65%)}
 .gateDirectory {box-sizing:border-box;min-height:100%;padding:clamp(16px,4vw,44px);background:radial-gradient(ellipse at top,var(--sky),var(--deep) 70%);display:flex;flex-direction:column;gap:12px}
 .uiDialog .gateDirectory h3 {color:var(--scene);font-size:clamp(32px,5vw,54px);margin:16px 0 28px;text-align:center}
 .gateDirectory .gateCategory {border:1px solid #ffdda552;border-radius:10px;background:#0e09146b;padding:10px 16px}
@@ -9330,12 +9323,11 @@ body[data-scene=island] .hallOfFameIntro p {color:#f1bfc8}
 .routeForks button:hover {border-color:#e6dcba}
 .routeForks strong {font:25px Georgia,serif;color:#f0dfbc}
 .routeForks small {letter-spacing:.14em;text-transform:uppercase;color:var(--brass)}
-.stageGate[data-scene=island] {
+.stageGate[data-scene=island],body[data-scene=island] {
     --rose:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 160 150'%3E%3Cg stroke='%23f6af99' fill='none' stroke-width='1.2' stroke-linecap='round'%3E%3Cpath d='M80 137Q31 129 28 94Q1 61 27 51Q27 19 64 22Q93 0 114 26Q148 28 135 63Q158 98 120 116Q111 136 80 137ZM28 94C32 117 91 117 117 74Q131 41 114 26M64 22Q33 65 79 91Q103 102 120 116M135 63C114 95 53 103 42 49Q36 31 27 51M56 39Q80 20 111 43Q130 59 100 79C67 104 45 60 67 45Q100 26 108 62C106 85 66 79 72 58Q85 39 98 58Q101 75 84 68L82 61M52 112Q71 122 101 107M83 19Q103 18 119 47M33 58Q16 81 62 99M25 45C9 30 6 15 6 6Q27 8 46 24M20 101Q4 115 5 139Q25 143 46 130M129 117Q146 114 155 94Q155 129 116 142'/%3E%3C/g%3E%3C/svg%3E")
 }
 .stageGate[data-scene=island] [data-part="02"] .gateArt:after {content:"";inset:0;transform:none;background:var(--rose) left 6% top 10%/clamp(130px,28%,230px) auto no-repeat,var(--rose) right 5% bottom 8%/clamp(130px,28%,230px) auto no-repeat}
 .stageGate[data-scene=island] .gateDirectory {background:var(--hearts) center 30px/120px auto no-repeat,var(--rose) left -20px top 0/125px auto no-repeat,var(--rose) right -20px top 0/125px auto no-repeat,radial-gradient(ellipse at top,#8e2b50,#300d23 75%)}
-.stageGate[data-scene=underworld] .gateDirectory {background:linear-gradient(180deg,#22080744,#170b0dee 38%),var(--inferno) center top/100% 200px no-repeat,linear-gradient(#a42c0c,#170b0d 60%)}
 .stageGate[data-scene=underworld] .gateDirectory h3 {text-shadow:0 2px 8px black;color:#ffdeaa}
 .stageGate[data-scene=underworld] .gateCategory {background:#130807ce}
 :is(.elevatorGame,.expeditionGame) .gameTile:only-child {grid-column:1/-1}
@@ -9357,3 +9349,71 @@ body[data-scene=island] .hallOfFameIntro p {color:#f1bfc8}
 .islandReactions button span {font-size:28px;line-height:1.4}
 .islandReactions button strong {font-size:14px;font-weight:500}
 @media(max-width:560px){.islandReactions>div,.islandReactions details>div {grid-template-columns:1fr 1fr}}
+
+/* Love Island collections */
+.islandTabs {display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.islandPage {box-sizing:border-box;width:min(100%,1040px);margin:0 auto;padding:12px 0 60px;color:#f7d3c7;overflow-wrap:anywhere}
+.islandPage button,.uiDialog .gateDirectory .islandTabs button {cursor:pointer;border:1px solid #ffc49759;border-radius:12px;padding:10px 14px;background:#51152e;color:#ffe6cc}
+.islandPage .islandTabs button,.uiDialog .gateDirectory .islandTabs button {font:italic clamp(18px,3vw,25px) Georgia,serif;padding:20px 6px;background:linear-gradient(145deg,#86334c,#441328)}
+.islandTabs small {display:block;margin-top:5px;font:12px system-ui;letter-spacing:.08em}
+.islandPage button:hover,.uiDialog .gateDirectory .islandTabs button:hover,.islandPage button:is([aria-pressed=true],[aria-current]) {background:#952f50;border-color:#ffcb99}
+.islandPage h2 {text-align:center;font:italic clamp(32px,5vw,52px) Georgia,serif;margin:22px 0 10px;color:#ffe0bf}
+.islandPage h2:before {content:"";display:block;background:var(--rose) center/contain no-repeat;height:84px}
+.islandPage>p {margin:10px auto 26px;text-align:center;line-height:1.6;max-width:48ch}
+.roseTools {display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:15px}
+.roseTools strong {margin-right:auto;font:18px Georgia,serif}
+.roseTools button {font-size:12px;padding:8px}
+.roseGrid {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,215px),1fr));gap:16px;margin-bottom:16px}
+.roseGrid article {overflow:hidden;position:relative;background:linear-gradient(120deg,#521529,#320e23);border:1px solid #df987678;border-radius:80px 80px 15px 15px}
+.islandPage .islandPreview {overflow:hidden;display:block;border:0;border-radius:0;width:100%;padding:0;aspect-ratio:1;background:#200e18}
+.islandPreview img {display:block;width:100%;height:100%;object-fit:cover}
+.roseGrid article>div {padding:14px 8px 12px 80px}
+.roseGrid strong {display:block;font:italic 22px Georgia,serif}
+.roseGrid small {display:block;margin:6px 0}
+.gardenRose {position:absolute;width:74px;bottom:15px;left:3px}
+.roseGrid article>div button,.letterPaper div button {display:block;color:inherit;background:transparent;border:none;padding:6px 0;text-decoration:underline;text-underline-offset:4px;font-size:13px}
+.islandLetter {max-width:730px;margin:14px auto;border-radius:12px;background:#ffedd3;overflow:hidden}
+.islandLetter>button {width:100%;display:flex;align-items:center;gap:12px;text-align:left;padding:20px;background:linear-gradient(135deg,#732340,#390f21)}
+.islandLetter>button:before {content:"♡";flex:none;text-align:center;font:23px/40px Georgia;width:40px;border-radius:50%;background:#a81c39;box-shadow:0 0 0 2px #dd9668,inset 0 0 0 3px #76112a}
+.islandLetter>button strong {font:italic 23px Georgia,serif;flex:1}
+.islandLetter>button span {font-size:13px;color:#ffd698}
+.letterPaper {display:flex;gap:24px;padding:clamp(18px,4vw,36px);align-items:center;color:#522432;font:18px/1.6 Georgia,serif}
+.letterPaper i {font-size:24px}
+.letterPaper .islandPreview {width:40%;flex:none;transform:rotate(-2deg);border:7px solid #fffaf0;box-shadow:0 5px 16px #4823154d}
+.letterPaper div button:hover {background:#e9bdad}
+@media(max-width:650px) {
+    .roseTools strong {width:100%;margin-bottom:6px}
+    .letterPaper {flex-direction:column}
+    .letterPaper .islandPreview {width:90%}
+    .islandLetter>button {padding:14px;display:grid;grid-template-columns:auto 1fr auto;gap:4px 12px}
+    .islandLetter>button:before {grid-row:span 2}
+    .islandLetter>button small {grid-column:2}
+    .islandLetter>button span {grid-column:3;grid-row:1/3}
+}
+.stageGate .gateChapter {height:114dvh}
+.stageGate .gateChapter[data-part="01"] {height:98dvh}
+.stageGate[data-scene=underworld] .gatePassage {background:#0d0a0e}
+.stageGate[data-scene=underworld] .gateArt canvas {width:100%;height:100%;object-fit:cover;mask-image:linear-gradient(transparent,#000 10% 92%,transparent)}
+.stageGate[data-scene=underworld] .gateCopy {background:radial-gradient(ellipse,#0e080dee,transparent 72%);padding:55px 12%;color:#ffe4c3}
+.stageGate[data-scene=underworld] .gateDirectory {background:radial-gradient(ellipse at 50% 20%,#571d13,transparent 65%),#100b0e}
+.stageGate[data-scene=underworld] .gateDirectory h3 {padding-block:36px;border-block:1px solid #ad693c80}
+body[data-scene=underworld]:not([data-scene=""]) #topbar {background:linear-gradient(115deg,#130c10,#421913);border-bottom:1px solid #a64d30;box-shadow:none}
+.hasPassages:before,.hasPassages:after {background-size:100% 65%;background-repeat:no-repeat}
+.hasPassages:after {background-position:bottom}
+
+/* The last ascent */
+.paradiseEntrance {height:182dvh;box-sizing:border-box;text-align:center;padding:28dvh 14px 0;background:radial-gradient(ellipse 66% 18% at 50% 21%,#fff3cc,transparent),repeating-conic-gradient(from 15deg at 50% 24%,transparent 0deg 6deg,#fff9d512 8deg 11deg,transparent 14deg 18deg),linear-gradient(#adc7d4,#e7d6b5 27%,#cd927c 48%,#792446 82%,#57142f)}
+.paradiseEntrance:before,.angelsPage:before {content:"";display:block;width:124px;height:28px;border-radius:50%;border:3px solid #fffad9;box-shadow:0 0 22px #fff3b9,inset 0 0 14px #fff3b9;margin:0 auto 28px;transform:rotate(-9deg)}
+.uiDialog .paradiseEntrance h3 {font:italic clamp(50px,9vw,92px) Georgia,serif;color:#593c30;margin:20px 0 32px}
+.uiDialog .paradiseEntrance button {cursor:pointer;color:#49321f;font:26px Georgia,serif;background:#fffbebeb;border:1px solid white;border-radius:36px;padding:15px 40px;box-shadow:0 5px 30px #83502044}
+.uiDialog.stageGate.inParadise[open] {--deep:#273443;--scene:#ffedbc}
+body[data-scene=paradise] :is(#chat,#topbar) {background:linear-gradient(145deg,#364154,#17212c);color:#fff0cc}
+.angelsPage {width:min(100%,920px);margin:0 auto;box-sizing:border-box;text-align:center;color:#f6e9ce;padding:28px 0}
+.angelsPage:before {width:78px;height:16px}
+.angelsPage h2 {font:italic 36px Georgia,serif;margin:10px}
+.angelsPage nav {display:flex;align-items:center;justify-content:center;gap:12px;margin:14px auto}
+.angelsPage button {background:#fff4da12;color:#fff2cf;border:1px solid #ffefcb77;border-radius:10px;cursor:pointer;padding:10px;margin:4px}
+.angelsPage button:disabled {opacity:.4;cursor:default}
+.angelsPage .islandPreview {display:block;width:100%;height:52dvh;margin:0;padding:0;overflow:hidden;background:#101a24}
+.angelsPage img {object-fit:contain}
+.roseGrid .angelAction {font-size:12px}
