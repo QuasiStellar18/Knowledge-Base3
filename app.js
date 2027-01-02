@@ -83,7 +83,7 @@ const UNLOCK_SESSION_KEY = "knowledgeDiscordUnlocked";
 const MAX_LOCAL_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_LOCAL_IMAGES_PER_SEND = 12;
 const IMAGE_DRAFT_WHEEL_SPIN_MS = 1800;
-const APP_BUILD_VERSION = "219";
+const APP_BUILD_VERSION = "224";
 const AUCTION_BLACK_HEART = "🖤";
 const AUCTION_BLACK_HEART_BASE_CENTS = 2400;
 const AUCTION_BLACK_HEART_CASH_PER_LOT = 3;
@@ -308,7 +308,7 @@ async function initApp() {
         selectInitialChannel();
         hydrateSettingsControls();
         state.ready = true;
-        if (createdInbox || createdAdventureServer || createdDraftGallery || createdMuseum || optedOutOfLegacyReset || recordedFlamingOwnership) {
+        if (!savedStructure?.servers?.some(server=>server.isLanding) || createdInbox || createdAdventureServer || createdDraftGallery || createdMuseum || optedOutOfLegacyReset || recordedFlamingOwnership) {
             try { await saveStructure(state.structure); }
             catch (error) {
                 console.error("Could not save generated workspace channels:", error);
@@ -543,6 +543,7 @@ function normalizeStructure(savedStructure) {
         });
     }
 
+    addLandingServer(structure);
     return structure;
 }
 
@@ -557,6 +558,7 @@ function normalizeServer(server, serverIndex) {
         id: serverId,
         name: server.name || "Untitled",
         isAdventureServer: Boolean(server.isAdventureServer),
+        isLanding: Boolean(server.isLanding),
         categories: rawCategories.map((category, categoryIndex) => ({
             id: category.id || `${serverId}:${slugify(category.name || `category-${categoryIndex + 1}`)}`,
             name: category.name || "General",
@@ -566,6 +568,8 @@ function normalizeServer(server, serverIndex) {
             isMuseumCategory: Boolean(category.isMuseumCategory),
             isCensorFolder: Boolean(category.isCensorFolder),
             isConnectionsCategory: Boolean(category.isConnectionsCategory),
+            stage: SHELVES.some(([id])=>id===category.stage) ? category.stage : "",
+            stageLinks: SHELVES.map(([id])=>id).filter(id=>id!==category.stage && Array.isArray(category.stageLinks) && category.stageLinks.includes(id)),
             channels: (category.channels || []).map((channel, channelIndex) => {
                 const name = typeof channel === "string"
                     ? channel
@@ -599,7 +603,7 @@ function normalizeServer(server, serverIndex) {
 function ensureInboxChannel() {
     let changed = false;
     state.structure.servers.forEach((server) => {
-        if (server.isAdventureServer) return;
+        if (server.isAdventureServer || server.isLanding) return;
         let inbox = allChannels(server).find((channel) => channel.isInboxChannel || channel.name === "inbox");
         if (inbox) {
             if (!inbox.isInboxChannel) {
@@ -620,7 +624,7 @@ function ensureInboxChannel() {
 function ensureDraftGalleryFolder() {
     let changed = false;
     state.structure.servers.forEach((server) => {
-        if (server.isAdventureServer) return;
+        if (server.isAdventureServer || server.isLanding) return;
         let category = server.categories.find((item) => item.isDraftGalleryCategory);
         if (!category) {
             category = {
@@ -664,7 +668,7 @@ function ensureDraftGalleryFolder() {
 function ensureMuseumFolder() {
     let changed = false;
     state.structure.servers.forEach((server) => {
-        if (server.isAdventureServer) return;
+        if (server.isAdventureServer || server.isLanding) return;
         let category = server.categories.find((item) => item.isMuseumCategory);
         if (!category) {
             category = {
@@ -711,7 +715,7 @@ function ensureAdventureServer() {
 }
 
 function selectInitialChannel() {
-    const server = getActiveServer() || state.structure.servers[0];
+    const server = state.structure.servers.find(item=>item.isLanding) || getActiveServer() || state.structure.servers[0];
     state.activeServerId = server.id;
 
     const channel = allChannels(server).find((item) => item.id === state.activeChannelId) || allChannels(server)[0];
@@ -894,7 +898,7 @@ function renderServers() {
         button.setAttribute("aria-label", `Open ${server.name}`);
         const icon = document.createElement("span");
         icon.className = "serverIcon";
-        icon.textContent = initials(server.name);
+        icon.textContent = server.isLanding ? "⌂" : initials(server.name);
         const name = document.createElement("span");
         name.className = "serverName";
         name.textContent = server.name;
@@ -905,12 +909,14 @@ function renderServers() {
             stopAuctionDinner();
             clearPersonalityGamePhotoCache(state.personalityGame);
             state.activeServerId = server.id;
-            state.activeChannelId = allChannels(server)[0]?.id || null;
+            state.search = els.searchInput.value = "";
+            state.focusMode = false;
+            state.activeChannelId = firstMainChannel(server)?.id || null;
             state.activeView = server.isAdventureServer
                 ? { type: "adventureStudio", id: "studio" }
                 : state.activeChannelId
                     ? { type: "channel", id: state.activeChannelId }
-                    : { type: "settings", id: "settings" };
+                    : { type: "games", id: "games" };
             showMobileStage("sidebar");
             if (state.isUnlocked && state.activeChannelId) {
                 state.loadingChannelId = state.activeChannelId;
@@ -928,6 +934,7 @@ function renderServers() {
 }
 
 function renderChannels() {
+    const previousOffset=detachPassages();
     els.channels.innerHTML = "";
     const server = getActiveServer();
 
@@ -936,10 +943,22 @@ function renderChannels() {
         return;
     }
 
+    document.body.classList.toggle("landingOnly",!!server.isLanding);
+    document.querySelector(".sidebarHeader h1").textContent = server.isLanding ? "Landing" : "Knowledge";
+    if (server.isLanding) {
+        const channel = allChannels(server)[0];
+        if (channel) {
+            const row = renderChannelRow(channel);
+            row.querySelectorAll(".channelTool").forEach(b=>b.remove());
+            els.channels.append(row);
+        }
+        return;
+    }
+    if (!server.isAdventureServer) els.channels.appendChild(renderGamesViews());
+    stageFolders(server);
     if (newerUI() && state.isUnlocked) els.channels.append(uiNav());
     els.channels.appendChild(renderSpecialViews());
     if (!server.isAdventureServer) {
-        els.channels.appendChild(renderGamesViews());
         els.channels.appendChild(renderAuctionViews());
     }
 
@@ -947,7 +966,7 @@ function renderChannels() {
         els.channels.appendChild(emptyPanel("No channels yet"));
     }
 
-    server.categories.filter((category) => !category.hidden).forEach((category) => {
+    server.categories.filter((category) => !category.hidden && !category.stage).forEach((category) => {
         const group = document.createElement("section");
         group.className = "category";
 
@@ -963,14 +982,17 @@ function renderChannels() {
             renderChannels();
         });
 
+        const add = categoryTool(`Add channel to ${category.name}`, "+", () => createChannelInCategory(category.id), "categoryAddChannel");
+        add.setAttribute("aria-label", add.title);
+        add.disabled = !state.ready || !state.isUnlocked;
         const rename = categoryTool("Rename folder", "Edit", () => renameCategory(category.id));
         const hide = categoryTool("Hide folder", "Hide", () => setCategoryHidden(category.id, true));
         const remove = categoryTool("Delete folder", "Delete", () => deleteCategory(category.id), "danger");
-        headerRow.append(header, rename, hide, remove);
+        headerRow.append(header, add, rename, hide, remove);
         group.appendChild(headerRow);
 
         if (!category.collapsed) {
-            category.channels.filter((channel) => !channel.hidden).forEach((channel) => {
+            category.channels.filter((channel) => !channel.hidden && !channel.isHallOfFameChannel).forEach((channel) => {
                 group.appendChild(renderChannelRow(channel));
             });
 
@@ -996,35 +1018,6 @@ function renderChannels() {
             restore.addEventListener("click", () => setCategoryHidden(category.id, false));
             group.appendChild(restore);
         });
-        els.channels.appendChild(group);
-    }
-
-    if (!server.isAdventureServer) {
-        const group = document.createElement("section");
-        group.className = "category emojiReactionChannels";
-        group.appendChild(staticCategoryHeader("Emoji collections"));
-        const emojis = getReactionEmojis();
-
-        if (emojis.length > 0) {
-            emojis.forEach((emoji) => {
-                group.appendChild(renderSmartChannelRow({
-                    id: emoji,
-                    type: "emoji",
-                    label: emoji,
-                    prefix: emoji,
-                    title: `${emoji} reactions`
-                }));
-            });
-        } else {
-            const empty = document.createElement("button");
-            empty.className = "loadEmojiChannels";
-            empty.type = "button";
-            empty.textContent = "Find reaction channels";
-            empty.title = "Load reactions from this workspace";
-            empty.addEventListener("click", () => loadServerReactionChannels(server.id, empty));
-            group.appendChild(empty);
-        }
-
         els.channels.appendChild(group);
     }
 
@@ -1067,20 +1060,7 @@ function renderChannels() {
         });
         els.channels.appendChild(group);
     }
-}
-
-async function loadServerReactionChannels(serverId, button) {
-    const server = state.structure.servers.find((item) => item.id === serverId);
-    if (!server) return;
-    if (button) {
-        button.disabled = true;
-        button.textContent = "Finding reactions…";
-    }
-    try {
-        await ensureServerMessagesLoaded(server);
-    } finally {
-        if (state.activeServerId === serverId) renderChannels();
-    }
+    attachPassages(previousOffset);
 }
 
 function categoryTool(title, text, handler, modifier = "") {
@@ -1177,69 +1157,954 @@ function renderSpecialViews() {
     return group;
 }
 
-function renderGamesViews() {
-    const group = document.createElement("section");
-    group.className = "category";
-    const header = document.createElement("button");
-    header.className = "categoryHeader";
-    header.type = "button";
-    header.setAttribute("aria-expanded", String(!state.gamesFolderCollapsed));
-    header.innerHTML = `<span>${state.gamesFolderCollapsed ? ">" : "v"}</span><strong>Games</strong>`;
-    header.addEventListener("click", () => {
-        state.gamesFolderCollapsed = !state.gamesFolderCollapsed;
-        renderChannels();
+const SHELVES = [
+    ["underworld","Underworld","♨"], ["island","Love Island","♥"],
+    ["orbit","Deep Space","✦"], ["forest","Enchanted Forest","❧"]
+];
+
+function addLandingServer(structure) {
+    if (structure.servers.some(server => server.isLanding)) return;
+    structure.servers.unshift({
+        id:uniqueId("server","landing"), name:"Landing", isLanding:true,
+        categories:[{id:uniqueId("category","landing"),name:"General",channels:[
+            {id:uniqueId("channel","landing-general"),name:"general"}
+        ]}]
     });
-    group.appendChild(header);
-    if (!state.gamesFolderCollapsed) {
-        group.appendChild(renderSmartChannelRow({
-            id: "roulette-card", type: "rouletteCardEditor", label: "roulette cards", prefix: "🎲", title: "Create a roulette card with dice, media, and tasks"
-        }));
-        group.appendChild(renderSmartChannelRow({
-            id: "roulette-slideshow",
-            type: "rouletteSlideshow",
-            label: "roulette slideshow",
-            prefix: "◌",
-            title: "Random local images, durations, and BPMs"
-        }));
-        group.appendChild(renderSmartChannelRow({
-            id: "image-draft",
-            type: "imageDraft",
-            label: "image draft",
-            prefix: "✦",
-            title: "Rank local images, then play their shuffled draft"
-        }));
-        group.appendChild(renderSmartChannelRow({
-            id: "this-or-that",
-            type: "thisOrThat",
-            label: "this or that",
-            prefix: "↔",
-            title: "Choose between two local photos round after round"
-        }));
-        group.appendChild(renderSmartChannelRow({ id: "odd-couple", type: "oddCouple", label: "the odd couple", prefix: "∞", title: "Find a connection between photos from two channels" }));
-        group.appendChild(renderSmartChannelRow({ id: "tournament", type: "tournament", label: "photo tournament", prefix: "🏆", title: "Run a single-elimination photo tournament" }));
-        group.appendChild(renderSmartChannelRow({
-            id: "channel-quiz",
-            type: "channelQuiz",
-            label: "channel quiz",
-            prefix: "?",
-            title: "Guess which channel a random image came from"
-        }));
-        group.appendChild(renderSmartChannelRow({
-            id: "zoom-quiz",
-            type: "zoomQuiz",
-            label: "zoom quiz",
-            prefix: "⌕",
-            title: "Guess an image's channel from a cropped detail"
-        }));
-        group.appendChild(renderSmartChannelRow({
-            id: "random-zoom",
-            type: "randomZoom",
-            label: "random zoom",
-            prefix: "⌕",
-            title: "Reveal a random detail from a local image"
-        }));
+}
+
+function firstMainChannel(server) {
+    return server.categories.filter(c=>!c.hidden && !c.stage).flatMap(c=>c.channels).find(c=>!c.hidden && !isGalleryChannel(c));
+}
+
+function onStage(category,id) {
+    return category.stage === id || category.stageLinks?.includes(id);
+}
+
+function organizeShelves(server) {
+    const dialog=uiDialog("Stage categories");
+    dialog.classList.add("stageEditor");
+    dialog.append(uiNode("p","Move removes a category from the main list. Duplicate adds a linked view and keeps the original in place. Edits appear everywhere. Games and auctions still use one set of photos."));
+    const fields=server.categories.map(category=>{
+        const row=uiNode("details",null,"stageAssignment");
+        const summary=uiNode("summary"), status=uiNode("small");
+        summary.append(uiNode("strong",category.name+(category.hidden?" · hidden":"")),status);
+        row.append(summary);
+        const choices=SHELVES.map(([id,name,icon])=>{
+            const label=uiNode("label",null,"stageField");
+            label.dataset.scene=id;
+            const select=uiNode("select");
+            select.setAttribute("aria-label",category.name+" in "+name);
+            const value=category.stage===id?"move":onStage(category,id)?"link":"";
+            for(const [key,title] of [["","Off"],["link","Duplicate · link"],["move","Move here"]]) select.add(new Option(title,key,false,key===value));
+            select.onchange=()=>{
+                if(select.value==="move") for(const other of choices) {
+                    if(other.select!==select && other.select.value==="move") other.select.value="";
+                }
+                describe();
+            };
+            label.append(uiNode("span",icon+" "+name),select);
+            row.append(label);
+            return {id,name,select};
+        });
+        function describe() {
+            const moved=choices.find(c=>c.select.value==="move");
+            status.textContent=[moved?"Moved to "+moved.name:"Main list",...choices.filter(c=>c.select.value==="link").map(c=>"Linked to "+c.name)].join(" · ");
+        }
+        describe();
+        dialog.append(row);
+        return {category,choices};
+    });
+    const save=photoEditorButton("Save stages",async()=>{
+        if(getActiveServer()!==server || !state.isUnlocked) return;
+        save.disabled=true;
+        const before=fields.map(({category})=>({stage:category.stage,stageLinks:category.stageLinks}));
+        for(const {category,choices} of fields) {
+            category.stage=choices.find(c=>c.select.value==="move")?.id || "";
+            category.stageLinks=choices.filter(c=>c.select.value==="link").map(c=>c.id);
+        }
+        try { await saveStructure(state.structure); }
+        catch {
+            fields.forEach(({category},i)=>Object.assign(category,before[i]));
+            save.disabled=false;
+            dialog.append(uiNode("p","Could not save stages. Try again."));
+            return;
+        }
+        dialog.close();
+        renderChannels();
+        renderHeader();
+        uiNotice("Stages saved");
+    });
+    dialog.append(save);
+}
+
+function islandReactions(server,dialog) {
+    const section=uiNode("section",null,"islandReactions");
+    const featured=[["❤️","Red heart"],["🖤","Black heart"],["❤️‍🔥","Flaming heart"],["🔥","Flame"]];
+    const grid=uiNode("div"), more=uiNode("details",null,"gateCategory");
+    const summary=uiNode("summary","Other reactions");
+    const list=uiNode("div");
+    more.append(summary,list);
+    section.append(uiNode("h4","Reaction channels"),grid,more);
+    function link(emoji,label) {
+        const button=photoEditorButton("",()=>{
+            if(getActiveServer()!==server || !state.isUnlocked) return;
+            dialog.close();
+            openView("emoji",emoji,"island");
+        });
+        button.append(uiNode("span",emoji),uiNode("strong",label));
+        button.setAttribute("aria-label",emoji+" "+label);
+        return button;
     }
-    return group;
+    for (const [emoji,label] of featured) grid.append(link(emoji,label));
+    more.ontoggle=async()=>{
+        if(!more.open || list.childElementCount) return;
+        list.textContent="Loading reactions…";
+        try {
+            await ensureServerMessagesLoaded(server);
+            if(!dialog.open || getActiveServer()!==server || !state.isUnlocked)return;
+            const others=new Set(getReactionEmojis().map(reactionChannelKey));
+            for(const [emoji] of featured) others.delete(emoji);
+            list.replaceChildren();
+            for(const emoji of others) list.append(link(emoji,"Reactions"));
+            if(!others.size) list.textContent="No other reactions yet.";
+        } catch { list.textContent="Close and reopen to retry."; }
+    };
+    return section;
+}
+
+// A text-style heart and an emoji-style heart open the same collection.
+function reactionChannelKey(emoji) {
+    if (emoji==="❤") return "❤️";
+    if (emoji==="❤‍🔥") return "❤️‍🔥";
+    return emoji;
+}
+function hasChannelReaction(values,emoji) {
+    for(const value of values || []) if(reactionChannelKey(value)===reactionChannelKey(emoji))return true;
+    return false;
+}
+
+function openStage(server,id) {
+    if (!state.isUnlocked || server!==getActiveServer()) return;
+    const island=id==="island", travel=island||id==="underworld";
+    const name=SHELVES.find(item=>item[0]===id)[1];
+    const dialog=uiDialog(name);
+    if(travel) dialog.addEventListener("close",()=>{
+        if (getActiveServer()===server && passageHost) passageHost.scrollTop=passageMargin;
+    },{once:true});
+    dialog.dataset.scene=id;
+    dialog.classList.add("stageGate");
+    const viewport=uiNode("div",null,"gateScroll");
+    viewport.tabIndex=0;
+    viewport.setAttribute("role","region");
+    viewport.setAttribute("aria-label",name+" entrance");
+    const directory=uiNode("section",null,"gateDirectory");
+    const heading=uiNode("h3",name);
+    directory.append(heading);
+    const open=channel=>{
+        if (getActiveServer()!==server || !state.isUnlocked) return;
+        dialog.close();
+        openView("channel",channel.id,id);
+    };
+    if(island) {
+        const hall=server.categories.filter(c=>!c.hidden).flatMap(c=>c.channels).find(c=>c.isHallOfFameChannel && !c.hidden);
+        if(hall) {
+            const button=photoEditorButton("Hall of Fame",()=>open(hall));
+            button.className="islandHall";
+            directory.append(button);
+        }
+        directory.append(islandReactions(server,dialog));
+    }
+    const categories=server.categories.filter(c=>!c.hidden && onStage(c,id));
+    for(const category of categories) {
+        const section=uiNode("details",null,"gateCategory");
+        section.open=categories.length<=3;
+        const label=uiNode("summary",category.name);
+        label.append(uiNode("small",category.stage===id?"Moved":"Linked"));
+        section.append(label);
+        const channels=category.channels.filter(c=>!c.hidden && !c.isHallOfFameChannel);
+        for(const channel of channels) {
+            const row=photoEditorButton("#  "+channel.name,()=>open(channel));
+            row.className="gateChannel";
+            section.append(row);
+        }
+        section.append(photoEditorButton("+ Add channel",()=>{dialog.close();createChannelInCategory(category.id);}));
+        directory.append(section);
+    }
+    if (!categories.length && !island) directory.append(uiNode("p","No categories assigned yet."));
+    directory.append(photoEditorButton("Organize categories",()=>{dialog.close();organizeShelves(server);}));
+    dialog.append(viewport);
+    if (!travel) {
+        viewport.append(directory);
+        return;
+    }
+    const passage=uiNode("div",null,"gatePassage");
+    const chapters=island ? [
+        ["01","The shore","Scroll up to Love Island"],
+        ["02","The rose garden","Above the tide"],
+        ["03","The heart of the island","The gallery awaits"]
+    ] : [
+        ["01","The surface","Scroll down through the earth"],
+        ["02","The fault","12 km below the surface"],
+        ["03","The mantle","Beyond the crust"]
+    ];
+    for(const [number,title,caption] of chapters) {
+        const chapter=uiNode("section",null,"gateChapter");
+        chapter.dataset.part=number;
+        const ornament=uiNode("div",null,"gateArt");
+        ornament.setAttribute("aria-hidden","true");
+        if(island) {
+            for(let i=0;i<19;i++) {
+                const petal=uiNode("i");
+                petal.style.cssText="left:"+((i*37+4)%99)+"%;top:"+((i*61+3)%95)+"%;transform:rotate("+(i*53)+"deg) scale("+(.6+i%4*.32)+")";
+                ornament.append(petal);
+            }
+        }
+        const copy=uiNode("div",null,"gateCopy");
+        copy.append(uiNode("small",(island?"LOVE ISLAND":"UNDERWORLD")+"   /   "+number),uiNode("h3",title),uiNode("p",caption),uiNode("b",island?"↑":"↓"));
+        chapter.append(ornament,copy);
+        if(island) passage.prepend(chapter); else passage.append(chapter);
+    }
+    if(island) viewport.append(directory,passage); else viewport.append(passage,directory);
+    const progress=uiNode("progress");
+    progress.max=1;
+    progress.setAttribute("aria-label","Distance to "+name);
+    dialog.querySelector("header").after(progress);
+    function sync() {
+        const distance=island ? viewport.scrollHeight-viewport.clientHeight-viewport.scrollTop : viewport.scrollTop;
+        const required=passage.offsetHeight-viewport.clientHeight;
+        progress.value=distance/Math.max(1,required);
+        directory.inert=distance < required-2;
+    }
+    viewport.addEventListener("scroll",sync,{passive:true});
+    viewport.focus({preventScroll:true});
+    if(island) viewport.scrollTop=viewport.scrollHeight;
+    sync();
+}
+
+// The ordinary channel list sits between two unlabelled scroll margins.
+// Use a single vertical scroll surface for the entire sidebar on phones and desktops.
+const passageMargin=208;
+let passageHost=null;
+function detachPassages() {
+    if (!passageHost) return 0;
+    const host=passageHost;
+    passageHost=null;
+    const offset=host.dataset.passageServer===state.activeServerId ? Math.max(0,host.scrollTop-passageMargin) : 0;
+    host.removeEventListener("scroll",checkPassage);
+    host.classList.remove("hasPassages");
+    host.style.removeProperty("--passage-margin");
+    delete host.dataset.passageServer;
+    host.scrollTop=offset;
+    return offset;
+}
+function attachPassages(offset=0) {
+    const server=getActiveServer();
+    if (!state.ready || !state.isUnlocked || state.focusMode || !server || server.isLanding || server.isAdventureServer) return;
+    const host=passageHost=els.sidebar;
+    host.dataset.passageServer=server.id;
+    host.style.setProperty("--passage-margin",passageMargin+"px");
+    host.classList.add("hasPassages");
+    host.scrollTop=Math.min(passageMargin+offset,Math.max(passageMargin,host.scrollHeight-host.clientHeight-passageMargin));
+    host.addEventListener("scroll",checkPassage,{passive:true});
+}
+function checkPassage(event) {
+    const host=event.currentTarget;
+    if (host!==passageHost || !state.isUnlocked || host.clientHeight===0 || document.querySelector("dialog[open]")) return;
+    const fromBottom=host.scrollHeight-host.clientHeight-host.scrollTop;
+    const up=host.scrollTop<60;
+    if (!up && fromBottom>=60) return;
+    host.scrollTop=passageMargin;
+    openStage(getActiveServer(),up?"island":"underworld");
+}
+
+function listedOnMain(id) {
+    const category=getChannelCategory(id),channel=getChannelById(id);
+    return channel && !channel.isHallOfFameChannel && !channel.hidden && category && !category.hidden && !category.stage;
+}
+
+function stageFolders(server) {
+    if(server.isAdventureServer) return;
+    for (const [id,name,icon] of SHELVES) {
+        const count=server.categories.filter(c=>!c.hidden && onStage(c,id)).length;
+        if (!count || id==="island" || id==="underworld") continue;
+        const shell=uiNode("section",null,"stageShelf");
+        shell.dataset.scene=id;
+        const header=photoEditorButton("",()=>openStage(server,id));
+        header.setAttribute("aria-label","Enter "+name);
+        header.append(uiNode("span",icon+"  "+name),uiNode("small","›"));
+        shell.append(header);
+        els.channels.append(shell);
+    }
+}
+
+const GAME_LIBRARY = [
+    ["Connect","six","Six Degrees","↝","Find the shortest chain between two photos."],
+    ["Connect","impostor","The Impostor","?","Spot the outsider in a set of five."],
+    ["Connect","odd-couple","The Odd Couple","∞","Pair pictures or sort one at a time.","oddCouple"],
+    ["Strategy","poker","Photo Poker","♣","Hold cards and draw the best five-photo hand."],
+    ["Strategy","architect","The Architect","△","Curate a high-value set under constraints."],
+    ["Strategy","blind-auction","Photo Auction","⚖","Bid for photos across different formats.","blindAuction"],
+    ["Strategy","stamina-auction","Stamina Auction","ϟ","Outlast the other bidders.","staminaAuction"],
+    ["Explore","elevator","The Elevator","⇧","Climb through photo challenges and face a rival every ten floors."],
+    ["Explore","expedition","The Expedition","◇","Lead a team on a branching eight-stop expedition."],
+    ["Explore","labyrinth","The Labyrinth","⌘","Navigate photo rooms and find the exit."],
+    ["Explore","archive","The Last Archive","▤","Narrow up to 100 photos down to five."],
+    ["Explore","random-zoom","Random Zoom","⌕","Reveal a close-up from your gallery.","randomZoom"],
+    ["Rank","higher","Higher or Lower","↕","Predict the next This or That score."],
+    ["Rank","image-draft","Image Draft","✦","Rank your photos, then play a shuffled draft.","imageDraft"],
+    ["Rank","tournament","Photo Tournament","♛","Pick a winner in a knockout bracket.","tournament"],
+    ["Guess","channel-quiz","Channel Quiz","#","Identify the source channel.","channelQuiz"],
+    ["Guess","zoom-quiz","Zoom Quiz","⊕","Recognize photos from a cropped detail.","zoomQuiz"],
+    ["More","roulette-card","Roulette Cards","⚄","Make cards with dice, media and tasks.","rouletteCardEditor"],
+    ["More","roulette-slideshow","Roulette Slideshow","◎","Mix random photos, durations and tempos.","rouletteSlideshow"],
+    ["More","personality-games","Personality Games","♠","Play with a local character.","personalityGames"]
+];
+
+function renderGamesViews() {
+    const nav = uiNode("div",null,"playNav");
+    const rate = photoEditorButton("↔  This or That",()=>openView("thisOrThat","this-or-that"));
+    rate.setAttribute("aria-pressed",String(state.activeView.type === "thisOrThat"));
+    nav.append(rate,photoEditorButton("▦  Games",()=>openView("games","games")),
+        photoEditorButton("▤  Organize",()=>organizeShelves(getActiveServer())));
+    return nav;
+}
+
+function renderGameLibrary() {
+    const page = uiNode("section",null,"playHouse phoneHome");
+    const search = photoEditorInput("search","",{placeholder:"Search games",ariaLabel:"Search games"});
+    const heading = uiNode("div",null,"playTools"), grid = uiNode("div",null,"phoneGrid");
+    const groups = [...new Set(GAME_LIBRARY.map(item=>item[0]))];
+    const icon = item => {
+        const glyph = uiNode("span",item[3],"phoneGlyph");
+        glyph.style.setProperty("--h",String((GAME_LIBRARY.indexOf(item)*47+221)%360));
+        glyph.setAttribute("aria-hidden","true");
+        return glyph;
+    };
+    const launch = ([group,id,title,symbol,description,type]) => {
+        if (type === "rouletteCardEditor") return openRouletteCardEditor();
+        openView(type || "photoGame",id);
+    };
+    function update() {
+        const query = search.value.trim().toLowerCase().replace("imposter","impostor");
+        const folder = query ? "" : state.gameFolder;
+        grid.replaceChildren();
+        heading.replaceChildren();
+        if (folder || query) heading.append(photoEditorButton("‹ Folders",()=>{state.gameFolder=null;search.value="";update();}));
+        heading.append(uiNode("h3",query ? "Search results" : folder || "Games"));
+        if (!query && !folder) {
+            for (const name of groups) {
+                const items = GAME_LIBRARY.filter(item=>item[0] === name);
+                const button = photoEditorButton("",()=>{state.gameFolder=name;update();heading.firstChild.focus();});
+                const preview = uiNode("span",null,"phoneFolder");
+                preview.append(...items.slice(0,4).map(icon));
+                button.append(preview,uiNode("strong",name));
+                button.setAttribute("aria-label",name+" folder");
+                grid.append(button);
+            }
+        } else {
+            for (const item of GAME_LIBRARY) {
+                const [group,id,title,symbol,description] = item;
+                if (folder ? group !== folder : !(title+" "+description+" "+group).toLowerCase().includes(query)) continue;
+                const button = photoEditorButton("",()=>launch(item));
+                button.title = description;
+                button.append(icon(item),uiNode("strong",title));
+                grid.append(button);
+            }
+            if (!grid.children.length) grid.append(uiNode("p","No games found."));
+        }
+    }
+    search.oninput = update;
+    page.append(search,heading,grid);
+    update();
+    els.messages.append(page);
+}
+
+// Photo games keep their hands in the active view. No game mutates the gallery.
+function photoGameDeck() {
+    const links = new Map();
+    for (const category of getActiveServer().categories) {
+        if (category.hidden || !(category.isConnectionsCategory || category.name.toLowerCase() === "connections")) continue;
+        for (const channel of category.channels.filter(c=>!c.hidden)) {
+            for (const note of state.messagesByChannel.get(channel.id) || []) {
+                for (const ref of note.linkedPhotoRefs || []) {
+                    const key = auctionPhotoKey(ref);
+                    if (!links.has(key)) links.set(key,new Set());
+                    links.get(key).add("↗ "+channel.name);
+                }
+            }
+        }
+    }
+    const scores = new Map(getThisOrThatInsights().images.map(item=>[auctionPhotoKey(item.ref),item.score]));
+    const seen = new Set(), deck = [];
+    for (const {ref,attachment,message} of personalPhotos()) {
+        const key = auctionPhotoKey(ref);
+        if (seen.has(key) || attachment.kind === "roulette-card") continue;
+        seen.add(key);
+        const channel = "#"+getChannelById(ref.channelId).name;
+        const traits = auctionPhotoTraits(ref,{message});
+        const attributes = new Set([...(links.get(key)||[]),...traits.tags.map(t=>"Tag · "+t),...traits.emojis.map(e=>"Reaction · "+e),channel]);
+        deck.push({ref,channel,attributes:[...attributes],score:scores.get(key)});
+    }
+    return shuffledCopy(deck);
+}
+
+function photoGameGroups(deck) {
+    const groups = new Map();
+    for (const card of deck) for (const name of card.attributes) {
+        if (!groups.has(name)) groups.set(name,[]);
+        groups.get(name).push(card);
+    }
+    return groups;
+}
+
+// Visit each attribute once instead of building a quadratic graph of photos.
+function degreeDistances(start,groups,blocked = new Set()) {
+    const distances = new Map([[start,0]]), queue = [start], visited = new Set();
+    for (const card of queue) {
+        if (distances.get(card) >= 6) continue;
+        for (const attr of card.attributes) {
+            if (visited.has(attr)) continue;
+            visited.add(attr);
+            for (const other of groups.get(attr)) {
+                if (blocked.has(other) || distances.has(other)) continue;
+                distances.set(other,distances.get(card)+1);
+                queue.push(other);
+            }
+        }
+    }
+    return distances;
+}
+
+function dealDegrees(g) {
+    g.groups = photoGameGroups(g.deck);
+    let fallback;
+    for (const start of g.deck.slice(0,20)) {
+        const distances = degreeDistances(start,g.groups);
+        const choices = [...distances.keys()].filter(c=>distances.get(c)>=2);
+        if (choices.length) {
+            g.path=[start]; g.goal=randomItem(choices); g.best=distances.get(g.goal);
+            return;
+        }
+        if (!fallback && distances.size>1) fallback=[start,[...distances.keys()][1]];
+    }
+    if (!fallback) throw new Error("No shared attributes yet. Add a shared tag or sort two photos into one Connection.");
+    g.path=[fallback[0]]; g.goal=fallback[1]; g.best=1;
+}
+
+function dealImpostor(g) {
+    g.groups ||= photoGameGroups(g.deck);
+    const groups = shuffledCopy([...g.groups].filter(([,items])=>items.length>=4 && items.length<g.deck.length));
+    if (!groups.length) throw new Error("You'll need four photos sharing a channel, tag, reaction or Connection, plus one outside that group.");
+    let best;
+    for (const [label,items] of groups.slice(0,12)) {
+        const outsider = randomItem(g.deck.filter(c=>!c.attributes.includes(label)));
+        const hand = shuffledCopy([...shuffledCopy(items).slice(0,4),outsider]);
+        const ambiguous = [...photoGameGroups(hand).values()].some(set=>set.length===4 && set.includes(outsider));
+        best={label,outsider,hand,ambiguous};
+        if (!ambiguous) break;
+    }
+    Object.assign(g,best,{guess:null,hint:false});
+}
+
+function pokerRank(hand) {
+    // Repeated channels form ranks. A common tag, reaction or Connection is a flush.
+    const counts = new Map();
+    for (const c of hand) counts.set(c.channel,(counts.get(c.channel)||0)+1);
+    const [a,b] = [...counts.values()].sort((x,y)=>y-x);
+    const flush = hand[0].attributes.find(t=>!t.startsWith("#") && hand.every(c=>c.attributes.includes(t)));
+    if (a===5) return ["Five of a kind",100];
+    if (a===4) return ["Four of a kind",75];
+    if (a===3 && b===2) return ["Full house",60];
+    if (flush) return ["Flush · "+flush,50];
+    if (a===3) return ["Three of a kind",30];
+    if (a===2 && b===2) return ["Two pair",20];
+    if (a===2) return ["One pair",10];
+    return ["High card",0];
+}
+
+function dealLabyrinth(g) {
+    const side = Math.min(5,Math.floor(Math.sqrt(g.deck.length)));
+    const rooms = g.deck.slice(0,side*side), paths = rooms.map(()=>[]), stack=[0], seen=new Set(stack);
+    while (stack.length) {
+        const i=stack.at(-1);
+        const choices=[i-side,i+side,i%side ? i-1 : -1,(i+1)%side ? i+1 : -1].filter(n=>rooms[n]&&!seen.has(n));
+        if (!choices.length) { stack.pop(); continue; }
+        const next=randomItem(choices);
+        paths[i].push(next); paths[next].push(i);
+        seen.add(next); stack.push(next);
+    }
+    const spots=shuffledCopy(rooms.map((_,i)=>i).slice(1,-1));
+    Object.assign(g,{side,rooms,paths,room:0,visited:new Set([0]),keys:spots.slice(0,2),steps:0});
+}
+
+function dealArchitect(g) {
+    g.hand=g.deck.slice(0,12);
+    g.hand.forEach(c=>{
+        c.cost=10+Math.floor(Math.random()*31);
+        c.value=Math.max(5,Math.min(95,Math.round(35+Math.random()*35+(c.score||0)*2)));
+    });
+    const channels = new Set(g.hand.map(c=>c.channel)).size;
+    g.minimum=Math.min(channels,2+Math.floor(Math.random()*2));
+    const sets=[];
+    function visit(chosen,start) {
+        if (chosen.length===4) {
+            const stats=architectStats(chosen);
+            if (stats.channels>=g.minimum) sets.push({chosen,...stats});
+            return;
+        }
+        for(let i=start;i<g.hand.length;i++) visit([...chosen,g.hand[i]],i+1);
+    }
+    visit([],0);
+    sets.sort((a,b)=>a.cost-b.cost);
+    g.limit=sets[Math.floor(sets.length*.4)].cost;
+    g.optimum=sets.filter(s=>s.cost<=g.limit).sort((a,b)=>b.value-a.value)[0];
+}
+function architectStats(cards) {
+    return {channels:new Set(cards.map(c=>c.channel)).size,cost:cards.reduce((n,c)=>n+c.cost,0),value:cards.reduce((n,c)=>n+c.value,0)};
+}
+
+// The two journey games share short, self-contained challenges. Answers never change ratings.
+function journeyTrial(deck,previous) {
+    const sample=shuffledCopy(deck).slice(0,12);
+    const trials=["recall","detail","order"];
+    const channels=[...new Set(sample.map(c=>c.channel))];
+    const rated=shuffledCopy(deck.filter(c=>Number.isFinite(c.score))).slice(0,2);
+    if (channels.length>1) trials.push("origin");
+    if (rated.length>=2) trials.push("rating");
+    const type=randomItem(trials.filter(t=>t!==previous));
+    const hand=sample.slice(0,Math.min(4,sample.length));
+    const answer=Math.floor(Math.random()*hand.length);
+    if(type==="origin") {
+        const labels=shuffledCopy(channels).slice(0,4);
+        const card=sample.find(c=>labels.includes(c.channel));
+        return {type,title:"Provenance",prompt:"Which channel holds this photo?",cards:[card],labels,answer:labels.indexOf(card.channel)};
+    }
+    if(type==="rating") {
+        const sign=Math.sign(rated[1].score-rated[0].score);
+        return {type,title:"Higher or Lower",prompt:"How does the second photo rank by wins minus losses?",cards:rated.slice(0,2),
+            captions:["First · "+rated[0].score,"Second"],labels:["Lower","Equal","Higher"],answer:sign+1};
+    }
+    if(type==="detail") return {type,title:"Detail study",prompt:"Which photograph contains this detail?",choices:hand,answer};
+    if(type==="order") return {type,title:"Sequence",prompt:"Remember the order, then hide the cards.",preview:true,cards:hand,
+        choices:shuffledCopy(hand),answer,ordinal:answer+1};
+    return {type,title:"Visual memory",prompt:"Study this selection. One photo will be replaced.",preview:true,
+        cards:hand.map((c,i)=>i===answer?sample[hand.length]:c),choices:shuffledCopy(hand),answer};
+}
+
+function prepareTrial(trial) {
+    if (trial.preview) {
+        const target=trial.type==="order"?trial.cards[trial.answer]:trial.choices.find(c=>!trial.cards.includes(c));
+        trial.answer=trial.choices.indexOf(target);
+        trial.preview=false;
+        trial.prompt=trial.type==="order"?"Which photo was number "+trial.ordinal+"?":"Which photo is new?";
+    }
+}
+
+function renderJourney(g,{page,toolbar,grid,note,action,tile,repaint}) {
+    const lift=g.id==="elevator";
+    const roster=getSeasonAuctionBidders();
+    const stamp=uiNode("section",null,"journeyStatus");
+    page.insertBefore(stamp,toolbar);
+    page.classList.add(lift?"elevatorGame":"expeditionGame");
+    const status=(title,meta)=>stamp.append(uiNode("strong",title),uiNode("small",meta));
+    function trialBoard(onAnswer) {
+        const t=g.trial;
+        note(t.title+" · "+t.prompt);
+        if(t.preview) {
+            t.cards.forEach((c,i)=>tile(c,"Photo "+(i+1)));
+            action("Hide photos",()=>prepareTrial(t));
+            return;
+        }
+        if (t.type==="detail") {
+            const detail=uiNode("div",null,"trialCrop"), image=uiNode("img");
+            const attachment=findAttachment(t.choices[t.answer].ref);
+            if (attachment) setRenderedImageSource(image,attachment);
+            image.alt="Cropped detail";
+            detail.append(image);
+            page.insertBefore(detail,toolbar);
+        }
+        if (t.labels) {
+            t.cards.forEach((c,i)=>tile(c,t.captions?.[i] || "Identify the source"));
+            t.labels.forEach((label,i)=>action(label,()=>onAnswer(i),t.excluded===i));
+        } else {
+            t.choices.forEach((c,i)=>tile(c,"Photo "+(i+1),t.excluded===i?null:()=>onAnswer(i),false,t.excluded===i?"Ruled out":""));
+        }
+        if(!lift && g.hints>0 && t.excluded===undefined) action("Use a clue",()=>{
+            t.excluded=randomItem((t.choices||t.labels).map((_,i)=>i).filter(i=>i!==t.answer));
+            g.hints--;
+        });
+    }
+    function answerLabel(trial) {return trial.labels?.[trial.answer] || "Photo "+(trial.answer+1);}
+    if(lift) {
+        g.floor ||= 1;
+        g.high ||= 1;
+        g.attempts ||= 0;
+        g.cleared ||= 0;
+        const boss=g.floor%10===0;
+        status("Floor "+String(g.floor).padStart(2,"0"),"Highest "+g.high+"  ·  "+g.cleared+" duels won  ·  "+g.attempts+" answers");
+        if(g.done) { note("Ride complete. You reached floor "+g.high+".");return; }
+        if(g.feedback) {
+            note(g.feedback);
+            action("Continue",()=>{g.feedback="";});
+        } else {
+            if (boss && !g.duel) {
+                const rival=randomItem(roster);
+                g.duel={name:rival?.name || "The Curator",skill:rival?getAuctionPersonalitySliders(rival).competitive:50,you:0,rival:0};
+            }
+            if(boss) note("Duel · John "+g.duel.you+" — "+g.duel.rival+" "+g.duel.name+". First to two points. A correct answer wins the point. On a miss the rival has a chance to score.");
+            else note("Correct answers take you up one floor. A miss takes you down one. Every tenth floor is a duel.");
+            g.trial ||= journeyTrial(g.deck,g.lastTrial);
+            trialBoard(i=>{
+                const hit=i===g.trial.answer;
+                const summary=hit?"Correct.":"Correct answer · "+answerLabel(g.trial)+".";
+                g.attempts++;
+                if(boss) {
+                    const d=g.duel;
+                    const counter=!hit && Math.random()<.55+d.skill*.004;
+                    if(hit)d.you++;
+                    if(counter)d.rival++;
+                    g.feedback=summary+" "+(hit?"John scores.":counter?d.name+" scores.":"Both missed.")+" "+d.you+"–"+d.rival+".";
+                    if(d.you===2 || d.rival===2) {
+                        const won=d.you===2;
+                        g.floor+=won?1:-2;
+                        if(won)g.cleared++;
+                        g.feedback+=" "+(won?"Duel won.":"Duel lost.")+" Continue from floor "+g.floor+".";
+                        g.duel=null;
+                    }
+                } else {
+                    g.floor=Math.max(1,g.floor+(hit?1:-1));
+                    g.feedback=summary+" "+(hit?"Ascending.":g.floor===1?"Back at the lobby.":"Descending.");
+                }
+                g.high=Math.max(g.high,g.floor);
+                g.lastTrial=g.trial.type;
+                g.trial=null;
+            });
+        }
+        action("End ride",()=>g.done=true);
+        return;
+    }
+
+    if (!g.route) {
+        g.team ||= new Set();
+        g.region ||= "all";
+        status("The Expedition","Eight stops · Choose a region and up to three companions");
+        note("Travel costs one supply per stop. Return with as many discoveries as you can. Supplies, trades and discoveries exist only in this expedition.");
+        const setup=uiNode("div",null,"routeSetup");
+        page.insertBefore(setup,toolbar);
+        const region=uiNode("select");
+        region.setAttribute("aria-label","Expedition region");
+        const byStage=new Map([["all",g.deck]]);
+        for(const [key,name] of [["all","Whole server"],...SHELVES]) {
+            if (key!=="all") {
+                const channels=new Set(getActiveServer().categories.filter(c=>onStage(c,key)).flatMap(c=>c.channels.map(ch=>ch.id)));
+                byStage.set(key,g.deck.filter(c=>channels.has(c.ref.channelId)));
+            }
+            const n=byStage.get(key).length;
+            const option=new Option(name+" · "+n+" photos",key,false,g.region===key);
+            option.disabled=n<5;
+            region.add(option);
+        }
+        region.onchange=()=>g.region=region.value;
+        setup.append(region,uiNode("small","Regions need five visible photos. You can travel alone."));
+        for(const b of roster) {
+            const input=photoEditorInput("checkbox",g.team.has(b.id));
+            const row=uiNode("label");
+            row.append(input,auctionProfilePhoto(b.avatarRef,b.name),uiNode("span",b.name+" · "+companionBonus(b).label));
+            input.onchange=()=>{
+                if(!input.checked)g.team.delete(b.id);
+                else if(g.team.size<3)g.team.add(b.id);
+                else {input.checked=false;uiNotice("Choose up to three companions.");}
+            };
+            setup.append(row);
+        }
+        action("Begin expedition",()=>{
+            const team=roster.filter(b=>g.team.has(b.id));
+            const crew=team.map(companionBonus);
+            const route=byStage.get(g.region);
+            Object.assign(g,{route,place:region.selectedOptions[0].text.split(" · ")[0],supplies:7+crew.filter(x=>x.kind==="supplies").length*2,
+                hints:crew.filter(x=>x.kind==="hints").length*2,rerolls:crew.filter(x=>x.kind==="rerolls").length*2,
+                finds:[],log:[],crew:team.map(b=>b.name),step:0});
+            nextFork(g);
+        });
+        return;
+    }
+    status(g.place+" · "+(g.done?"Journey complete":"Stop "+(g.step+1)+" / 8"),g.supplies+" supplies · "+g.finds.length+" finds · "+g.hints+" clues · "+g.rerolls+" route changes");
+    if (g.crew.length) note("Team · "+g.crew.join(", "));
+    if(g.done) {
+        note(g.step===8?"Reached the destination.":g.finds.length===g.route.length?"Every photo in the region was recovered.":"Out of supplies. The party returned early.");
+        note("Expedition score · "+g.points+" points");
+        g.finds.forEach(({card,value})=>tile(card,card.channel+" · "+value+" pts"));
+        page.insertBefore(uiGroup("Travel journal",...g.log.map(line=>uiNode("p",line))),grid);
+        return;
+    }
+    if(g.log.length) note(g.log.at(-1));
+    if(g.trial) {
+        trialBoard(i=>{
+            const hit=i===g.trial.answer;
+            finishStop(g,hit?"Challenge cleared.":"Missed. Answer · "+answerLabel(g.trial),hit?g.event.value:0);
+            g.trial=null;
+        });
+    } else if(g.event) {
+        const event=g.event;
+        note(event.title+" · "+event.text);
+        tile(event.card,event.card.channel);
+        if(event.kind==="bid") {
+            for (const amount of [1,2,3]) action("Bid "+amount+" supplies",()=>{
+                const won=amount>event.bid;
+                if(won)g.supplies-=amount;
+                finishStop(g,"Rival bid "+event.bid+". "+(won?"Sale won.":"No sale."),won?event.value:0);
+            },g.supplies<amount+1);
+            action("Pass",()=>finishStop(g,"Passed on the sale.",0));
+        } else if(event.kind==="risk") {
+            action("Take the risk",()=>{
+                const won=Math.random()<.6;
+                if(!won)g.supplies=Math.max(1,g.supplies-1);
+                finishStop(g,won?"Cache recovered.":"Cache lost. One extra supply used.",won?event.value:0);
+            },g.supplies<2);
+            action("Take shelter",()=>finishStop(g,"Took shelter.",0,1));
+        }
+    } else {
+        note("Choose a route. Each stop costs one supply.");
+        const forks=uiNode("div",null,"routeForks");
+        for(const event of g.forks) {
+            const button=photoEditorButton("",()=>{
+                g.event=event;
+                if(event.kind==="trial")g.trial=journeyTrial(g.route);
+                if(event.kind==="camp")finishStop(g,"Restocked at camp.",0,3);
+                if(event.kind==="find")finishStop(g,"Discovered "+event.card.channel+".",event.value);
+                repaint(true);
+            });
+            button.append(uiNode("small",event.road),uiNode("strong",event.title),uiNode("span",event.text));
+            forks.append(button);
+        }
+        page.insertBefore(forks,toolbar);
+        if(g.rerolls)action("Scout another route",()=>{g.rerolls--;nextFork(g);});
+    }
+}
+
+function companionBonus(bidder) {
+    const s=getAuctionPersonalitySliders(bidder);
+    const role=s.generous>60 || bidder.strategy?.name==="Careful"?"supplies":
+        s.risk>60 || ["Bold","Unpredictable"].includes(bidder.strategy?.name)?"rerolls":"hints";
+    return {kind:role,label:{supplies:"+2 supplies",hints:"+2 clues",rerolls:"+2 route changes"}[role]};
+}
+
+function nextFork(g) {
+    const choices=shuffledCopy(["find","trial","risk","bid","camp"]);
+    const cards=shuffledCopy(g.route.filter(c=>!g.finds.some(f=>f.card===c)));
+    const kinds=cards.length===1 || (g.supplies<=2 && g.step<7) ? ["camp",choices.find(k=>k!=="camp")] : choices.slice(0,2);
+    const roads=shuffledCopy({
+        island:["Rose terrace","Pearl lagoon","Lovers’ bridge","Moonlit quay"],
+        underworld:["Obsidian bridge","Cinder vault","Basalt cleft","Ashen gate"],
+        orbit:["Transit ring","Far beacon","Relay station","Polar orbit"],
+        forest:["Cedar grove","Moss trail","Hidden spring","Fern hollow"]
+    }[g.region]||["East ridge","River crossing","The old road","North pass"]);
+    g.forks=kinds.map((kind,i)=>{
+        const value={find:10,trial:35,risk:45,bid:40,camp:0}[kind];
+        const [title,text]={
+            find:["Discovery","Recover a photo worth 10 points."],
+            trial:["Challenge","Solve a photo puzzle for 35 points."],
+            risk:["Sealed cache","60% chance of 45 points. A miss costs an extra supply."],
+            bid:["Trading post","Bid supplies for 40 points. A rival bids 0–2. Ties lose. Only the winner pays."],
+            camp:["Supply depot","Recover three supplies."]
+        }[kind];
+        return {kind,title,text,road:roads[i],card:cards[i]||cards[0],value,bid:Math.floor(Math.random()*3)};
+    });
+}
+
+function finishStop(g,text,value,extra=0) {
+    g.supplies+=extra-1;
+    g.points+=value;
+    if(value)g.finds.push({card:g.event.card,value});
+    g.log.push((g.step+1)+". "+g.event.road+" · "+text+" +"+value+" points");
+    g.event=null;
+    g.step++;
+    g.done=g.step>=8 || g.supplies<=0 || g.finds.length===g.route.length;
+    if(!g.done)nextFork(g);
+}
+
+
+function startPhotoGame(id) {
+    const deck=photoGameDeck(), g={id,deck,picks:new Set(),points:0,round:1};
+    const minimum={elevator:5,expedition:5,six:2,impostor:5,poker:10,higher:2,labyrinth:9,architect:6,archive:6}[id];
+    if (deck.length<minimum) throw new Error("Add at least "+minimum+" visible photos to this server to play. You have "+deck.length+".");
+    if (id==="six") dealDegrees(g);
+    if (id==="impostor") dealImpostor(g);
+    if (id==="higher") {
+        g.hand=deck.filter(c=>Number.isFinite(c.score));
+        if (g.hand.length<2) throw new Error("Rate two or more photos in This or That first.");
+        g.streak=0; g.best=0;
+    }
+    if (id==="poker") g.hand=deck.slice(0,5);
+    if (id==="labyrinth") dealLabyrinth(g);
+    if (id==="architect") dealArchitect(g);
+    if (id==="archive") g.hand=deck.slice(0,100);
+    return g;
+}
+
+function renderPhotoGame() {
+    const view=state.activeView, id=view.id;
+    const page=uiNode("section",null,"playHouse");
+    els.messages.append(page);
+    const nav=uiNode("div",null,"playTools");
+    const repaint=(top=false)=>{const y=els.messages.scrollTop;renderMessages();els.messages.scrollTop=top?0:y;};
+    nav.append(photoEditorButton("‹ Games",()=>openView("games","games")),photoEditorButton("New game",()=>{
+        if (view.game && !view.game.done && !confirm("Restart this game? Your current round will be lost.")) return;
+        view.game=null;repaint(true);
+    }));
+    page.append(nav);
+    try { view.game ||= startPhotoGame(id); }
+    catch(error) {
+        page.append(uiNode("p",error.message));
+        if (id==="higher") page.append(photoEditorButton("Rate photos",()=>openView("thisOrThat","this-or-that")));
+        return;
+    }
+    const g=view.game;
+    const toolbar=uiNode("div",null,"playTools gameMoves"), grid=uiNode("div",null,"gamePhotos");
+    page.append(toolbar,grid);
+    function note(text) { page.insertBefore(uiNode("p",text,"gameNote"),toolbar); }
+    function action(text,handler,disabled=false) {
+        const button=photoEditorButton(text,()=>{handler();repaint(true);});
+        button.disabled=disabled; toolbar.append(button);
+    }
+    function tile(c,caption,handler=null,selected=false,badge="") {
+        const box=uiNode("div",null,"gameTile");
+        const a=findAttachment(c.ref);
+        const button=photoEditorButton("",()=>{
+            if (!handler) { if (a) openImageViewer(a,caption); return; }
+            handler(c);
+            if (id==="archive") {
+                const picked=g.picks.has(c);
+                button.setAttribute("aria-pressed",String(picked));
+                button.querySelector("b")?.remove();
+                if (picked) button.append(uiNode("b","✓"));
+                updateArchiveCount();
+            } else repaint(["six","elevator","expedition"].includes(id));
+        });
+        if (handler) button.setAttribute("aria-pressed",String(selected));
+        if (a) {
+            const img=uiNode("img");img.alt="";img.loading="lazy";setRenderedImageSource(img,a);
+            button.append(img);
+        } else button.append(uiNode("span","Photo unavailable"));
+        button.append(uiNode("span",caption));
+        if (badge || selected) button.append(uiNode("b",badge || "✓"));
+        box.append(button);
+        if (a && handler) {
+            const zoom=photoEditorButton("⤢",()=>openImageViewer(a,caption));
+            zoom.setAttribute("aria-label","Enlarge "+caption);
+            box.append(zoom);
+        }
+        grid.append(box);
+    }
+    function toggle(c,max) {
+        if (g.picks.has(c)) g.picks.delete(c);
+        else if (g.picks.size<max) g.picks.add(c);
+        else uiNotice("Deselect a photo to change your picks.");
+    }
+    function updateArchiveCount() {
+        const keep=Math.max(5,Math.floor(g.hand.length/2));
+        toolbar.firstChild.textContent="Keep "+g.picks.size+" / "+keep;
+        toolbar.firstChild.disabled=g.picks.size!==keep;
+    }
+    if (id==="elevator" || id==="expedition") return renderJourney(g,{page,toolbar,grid,note,action,tile,repaint});
+    if (id==="six") {
+        const current=g.path.at(-1),steps=g.path.length-1;
+        g.done=current===g.goal;
+        note(g.done ? "Connected in "+steps+" moves · Shortest possible "+g.best : "Reach the target in six moves. Each step must share a channel, Connection, tag or reaction. "+steps+"/6 moves.");
+        if (g.done) {
+            g.path.forEach((c,i)=>tile(c,i ? c.attributes.find(t=>g.path[i-1].attributes.includes(t)) : "Start"));
+        } else {
+            const matches=[...new Set(current.attributes.flatMap(t=>g.groups.get(t)))].filter(c=>!g.path.includes(c));
+            const dist=degreeDistances(g.goal,g.groups,new Set(g.path));
+            const closest=matches.reduce((best,c)=>(dist.get(c)??99)<(dist.get(best)??99)?c:best,null);
+            if (!g.options) g.options=shuffledCopy([...(closest?[closest]:[]),...shuffledCopy(matches.filter(c=>c!==closest)).slice(0,7)]);
+            const reachable=closest && dist.get(closest)+steps<6;
+            action("Undo",()=>{g.path.pop();g.options=null;g.hint=false;},!steps);
+            action("Hint",()=>g.hint=true,!reachable);
+            if (!reachable) note("No route left within six moves. Undo a step to try another path.");
+            tile(current,"Current"); tile(g.goal,"Target");
+            grid.classList.add("degreeGrid");
+            if (steps<6) for (const c of g.options) tile(c,c.attributes.find(t=>current.attributes.includes(t)),()=>{
+                g.path.push(c);g.options=null;g.hint=false;
+            },false,g.hint && c===closest?"Hint":"");
+        }
+    } else if (id==="impostor") {
+        const hit=g.guess===g.outsider;
+        g.done=!!g.guess && g.round===10;
+        note("Round "+g.round+"/10 · "+g.points+" correct. "+(g.guess?(hit?"Correct! ":"The outsider is marked. ")+"Four share "+g.label:"Which photo doesn’t belong?"));
+        if (!g.guess && (g.ambiguous||g.hint)) note("Find the one without "+g.label);
+        else if (!g.guess) action("Reveal clue",()=>g.hint=true);
+        if (g.guess && !g.done) action("Next round",()=>{g.round++;dealImpostor(g);});
+        g.hand.forEach((c,i)=>tile(c,"Photo "+(i+1),g.guess?null:()=>{g.guess=c;if(c===g.outsider)g.points++;},false,g.guess && c===g.outsider?"Outsider":g.guess===c?"Your pick":""));
+    } else if (id==="poker") {
+        const [rank,score]=pokerRank(g.hand);
+        note(rank+" · "+score+" points. Match channels for pairs and sets. All five sharing a tag, reaction or Connection make a flush.");
+        if (!g.done) {
+            note("Tap cards to hold them, then exchange the rest once.");
+            action("Draw "+(5-g.picks.size),()=>{let i=5;g.hand=g.hand.map(c=>g.picks.has(c)?c:g.deck[i++]);g.done=true;},g.picks.size===5);
+            action("Keep hand",()=>g.done=true);
+        } else note("Final hand · "+score+" / 100");
+        g.hand.forEach(c=>tile(c,c.channel,g.done?null:c=>toggle(c,5),false,!g.done&&g.picks.has(c)?"Hold":""));
+        page.append(uiGroup("Scoring",uiNode("p","Pair 10 · Two pair 20 · Three of a kind 30 · Flush 50 · Full house 60 · Four of a kind 75 · Five of a kind 100")));
+    } else if (id==="higher") {
+        const a=g.hand[g.round-1], b=g.hand[g.round];
+        const answer=Math.sign(b.score-a.score);
+        note("This or That wins minus losses · "+g.points+" correct · Streak "+g.streak+" · Best "+g.best);
+        grid.classList.add("duo");
+        tile(a,"Current · "+a.score);tile(b,g.result?"Next · "+b.score:"Higher, lower or equal?");
+        if (!g.result) for (const [label,value] of [["↑ Higher",1],["Equal",0],["↓ Lower",-1]]) action(label,()=>{
+            const hit=answer===value;
+            g.points+=Number(hit);g.streak=hit?g.streak+1:0;g.best=Math.max(g.best,g.streak);
+            g.done=g.round===g.hand.length-1;
+            g.result=(hit?"Correct":"Missed")+" · "+a.score+" → "+b.score;
+        });
+        else {
+            note(g.result+(g.done?" · Finished "+g.points+"/"+g.round:""));
+            if (!g.done) action("Next comparison",()=>{g.round++;g.result=null;});
+        }
+    } else if (id==="labyrinth") {
+        const keys=g.keys.filter(i=>g.visited.has(i)).length,exit=g.rooms.length-1;
+        g.done=g.room===exit && keys===2;
+        note((g.done?"Escaped!":g.room===exit?"Exit locked. Find both keys.":"Find both keys, then reach the flag.")+" · "+keys+"/2 keys · "+g.steps+" steps");
+        const map=uiNode("div",null,"roomMap");
+        map.style.gridTemplateColumns="repeat("+g.side+",1fr)";
+        const directions=[[-g.side,"↑ North"],[1,"→ East"],[g.side,"↓ South"],[-1,"← West"]];
+        for (const [i,c] of g.rooms.entries()) {
+            const visited=g.visited.has(i);
+            const cell=uiNode("span",i===g.room?"●":i===exit?"⚑":g.keys.includes(i)&&!visited?"⚿":visited?"·":"","roomCell");
+            directions.forEach(([d],j)=>{if(g.paths[i].includes(i+d))cell.style[["borderTopColor","borderRightColor","borderBottomColor","borderLeftColor"][j]]="transparent";});
+            if (visited) cell.classList.add("seen");
+            map.append(cell);
+        }
+        page.insertBefore(map,toolbar);
+        grid.classList.add("mazeGrid");
+        tile(g.rooms[g.room],"You are here · Room "+(g.room+1));
+        if (!g.done) for(const [d,label] of directions) {
+            const n=g.room+d;
+            if (g.paths[g.room].includes(n)) tile(g.rooms[n],label+(g.visited.has(n)?" · visited":""),()=>{g.room=n;g.visited.add(n);g.steps++;});
+        }
+    } else if (id==="architect") {
+        const stats=architectStats([...g.picks]);
+        note("Build the most valuable four-photo collection. Prices and points are for this game only.");
+        note(g.picks.size+"/4 photos · $"+stats.cost+" / $"+g.limit+" · "+stats.channels+"/"+g.minimum+" channels required · "+stats.value+" pts");
+        if (g.done) {
+            note(stats.value===g.optimum.value?"Perfect collection!":"Best possible · "+g.optimum.value+" pts");
+            action(g.solution?"Your collection":"Show best build",()=>g.solution=!g.solution);
+        } else {
+            action("Submit collection",()=>g.done=true,g.picks.size!==4 || stats.channels<g.minimum || stats.cost>g.limit);
+            action("Clear",()=>g.picks.clear());
+        }
+        for(const c of g.hand) tile(c,c.channel+" · $"+c.cost+" · "+c.value+" pts",g.done?null:c=>toggle(c,4),g.solution?g.optimum.chosen.includes(c):g.picks.has(c));
+    } else if (id==="archive") {
+        const keep=Math.max(5,Math.floor(g.hand.length/2));
+        note(g.done?"Your final five · Original photos are unchanged.":"Round "+g.round+" · Keep "+keep+" of "+g.hand.length+". Unselected photos leave this game only.");
+        if (!g.done) {
+            action("",()=>{g.hand=g.hand.filter(c=>g.picks.has(c));g.picks.clear();g.round++;g.done=g.hand.length===5;});
+            updateArchiveCount();
+            action("Clear",()=>g.picks.clear());
+        }
+        g.hand.forEach((c,i)=>tile(c,g.done?c.channel:"Photo "+(i+1),g.done?null:c=>toggle(c,keep),g.picks.has(c)));
+    }
 }
 
 function renderAuctionViews() {
@@ -1251,7 +2116,7 @@ function renderAuctionViews() {
     if (!state.auctionsFolderCollapsed) {
         [{ id: "auction-settings", type: "auctionSettings", label: "auction settings", prefix: "⚙", title: "Create personalities and manage auction settings" },
          { id: "blind-auction", type: "blindAuction", label: "photo auction", prefix: "◈", title: "Bid against local programmed opponents" },
-         { id: "stamina-auction", type: "staminaAuction", label: "stamina auction", prefix: "⚡", title: "Bid stamina until you are out or win three free rounds" },
+         { id: "stamina-auction", type: "staminaAuction", label: "stamina auction", prefix: "⚡", title: "Bid stamina until you are out or finish your free rounds" },
          { id: "auction-economy", type: "auctionEconomy", label: "economy", prefix: "$", title: "View balances, market values, and recent sales" },
          { id: "black-heart", type: "auctionBlackHeart", label: `black-heart${getAuctionBlackHearts().some((heart) => !heart.resolvedAt) ? ` (${getAuctionBlackHearts().filter((heart) => !heart.resolvedAt).length})` : ""}`, prefix: "🖤", title: "Resolve Black Hearts and claim their payments" },
          { id: "black-heart-guide", type: "auctionBlackHeartGuide", label: "Black Heart guide", prefix: "?", title: "Learn how Black Hearts work" },
@@ -1311,7 +2176,7 @@ function renderChannelRow(channel) {
     select.type = "button";
     select.innerHTML = `<span class="hash">#</span><span>${escapeHTML(channel.name)}</span>`;
     select.addEventListener("click", async () => {
-        if (isActiveView("channel", channel.id)) {
+        if (isActiveView("channel", channel.id) && !state.activeView.stageId) {
             showMobileStage("chat");
             return;
         }
@@ -1352,8 +2217,8 @@ function renderChannelRow(channel) {
     return row;
 }
 
-async function openView(type, id) {
-    const viewChanged = state.activeView.type !== type || state.activeView.id !== id;
+async function openView(type, id, stageId = "") {
+    const viewChanged = state.activeView.type !== type || state.activeView.id !== id || (state.activeView.stageId || "") !== stageId;
     if (newerUI() && viewChanged && state.activeView.type==="channel") {
         const top=els.messages.getBoundingClientRect().top;
         const anchor = [...els.messages.querySelectorAll("[data-photo-ref]")].find(n=>n.getBoundingClientRect().bottom>top);
@@ -1362,6 +2227,7 @@ async function openView(type, id) {
     if(Object.hasOwn(personalViews,type)) await auctionChangesQueue.catch(()=>{});
     if (type === "audioLibrary" && state.activeView.type !== "audioLibrary") audioLibraryView.screen = "home";
     state.sourceFocus = null;
+    if (type === "games" && state.activeView.type !== "photoGame") state.gameFolder=null;
     if (type !== "punishmentChallenge") stopPunishmentChallenge();
     if (type !== "personalityGames") clearPersonalityGamePhotoCache(state.personalityGame);
     if (type !== "auctionDinner") stopAuctionDinner();
@@ -1387,7 +2253,7 @@ async function openView(type, id) {
         state.channelQuiz.screen = "setup";
     }
     if (newerUI() && viewChanged && Object.hasOwn(uiGameFields,type)) uiLoadGame(type);
-    state.activeView = { type, id };
+    state.activeView = { type, id, stageId };
     state.selectedPhotoRefs = [];
 
     if (type === "channel") {
@@ -1424,7 +2290,7 @@ async function openView(type, id) {
         }
     } else if (type === "auctionSettings") {
         const draft = state.auctionPersonalityDraft?.serverId === getActiveServer()?.id ? state.auctionPersonalityDraft.people : [];
-        await ensureAuctionPhotoRefsLoaded([...getAuctionBidders().map((item) => item.avatarRef), ...draft.map((item) => item.avatarRef)].filter(Boolean));
+        await ensureAuctionPhotoRefsLoaded([...getAuctionOwnership().map(item => item.ref), ...getAuctionBidders().map((item) => item.avatarRef), ...draft.map((item) => item.avatarRef)].filter(Boolean));
     } else if (type === "blindAuction") {
         const saved = getSavedAuctionSession();
         if (saved && isValidSavedAuctionSession(saved, getActiveServer()?.id)) {
@@ -1480,7 +2346,7 @@ async function openView(type, id) {
         await ensureServerMessagesLoaded();
     } else if (["adventureEditor", "adventurePlay"].includes(type)) {
         await ensureWorkspaceMessagesLoaded();
-    } else if (type !== "adventureStudio") {
+    } else if (type !== "adventureStudio" && type !== "games") {
         await ensureServerMessagesLoaded();
         if (type === "stats") {
             await ensurePhotoReferencesLoaded((state.structure.settings.draftHistory || [])
@@ -1524,7 +2390,7 @@ async function openChannelPhotoTab(tab) {
     if (!state.ready || !state.isUnlocked || current.type !== "channel" || !channel || isGalleryChannel(channel)) return;
     if ((current.channelTab || "notes") === tab && !current.rankingsError) return;
 
-    const view = { type: "channel", id: channel.id, channelTab: tab };
+    const view = { type: "channel", id: channel.id, stageId:current.stageId, channelTab: tab };
     const serverId = getActiveServer()?.id;
     state.activeView = view;
     state.sourceFocus = null;
@@ -1556,7 +2422,11 @@ async function openChannelPhotoTab(tab) {
 
 function renderHeader() {
     const channel = getActiveChannel();
-    const showTabs = state.ready && state.isUnlocked && state.activeView.type === "channel" && Boolean(channel) && !isGalleryChannel(channel);
+    const categoryScene = getActiveCategory();
+    const linkedScene = state.activeView.stageId;
+    document.body.dataset.scene = state.activeView.type === "emoji" ? "island" : state.activeView.type !== "channel" ? "" : channel?.isHallOfFameChannel ? "island"
+        : linkedScene && categoryScene && onStage(categoryScene,linkedScene) ? linkedScene : categoryScene?.stage || "";
+    const showTabs = !getActiveServer()?.isLanding && state.ready && state.isUnlocked && state.activeView.type === "channel" && Boolean(channel) && !isGalleryChannel(channel);
     const rankingsOpen = showTabs && isChannelPhotoRankingsOpen();
     els.channelPhotoTabs.hidden = !showTabs;
     els.chat.classList.toggle("hasChannelPhotoTabs", showTabs);
@@ -1573,7 +2443,7 @@ function renderHeader() {
         : state.activeView.type === "randomArray"
             ? "Random array note"
             : "Random note";
-    const compareAvailable = state.ready && state.isUnlocked && !rankingsOpen && !["settings", "stats", "focusSession", "rouletteSlideshow", "imageDraft", "channelQuiz", "adventureStudio", "adventureEditor", "adventureMap", "adventurePlay"].includes(state.activeView.type);
+    const compareAvailable = !["games","photoGame"].includes(state.activeView.type) && state.ready && state.isUnlocked && !rankingsOpen && !["settings", "stats", "focusSession", "rouletteSlideshow", "imageDraft", "channelQuiz", "adventureStudio", "adventureEditor", "adventureMap", "adventurePlay"].includes(state.activeView.type);
     els.comparePhotosBtn.hidden = !compareAvailable;
     els.comparePhotosBtn.disabled = !compareAvailable;
 
@@ -1622,6 +2492,12 @@ function renderHeader() {
         return;
     }
 
+    if (state.activeView.type === "games" || state.activeView.type === "photoGame") {
+        const item = GAME_LIBRARY.find(row=>row[1]===state.activeView.id);
+        els.activeTitle.textContent = item?.[2] || "Game library";
+        els.activeMeta.textContent = item?.[4] || "Choose a folder or search all games";
+        return;
+    }
     if (state.activeView.type === "oddCouple") {
         els.activeTitle.textContent = "The Odd Couple";
         els.activeMeta.textContent = "Sort one photo or connect a pair";
@@ -1817,7 +2693,7 @@ function renderHeader() {
 
 function renderMessages() {
     if (state.activeView.type !== "blindAuction" && state.blindAuction.screen === "play" && auctionPacingDelay()) { cancelAuctionAutoTurn(); state.blindAuction.autoPacingPaused = true; }
-    document.body.classList.toggle("activityViewOpen",Object.hasOwn(personalViews,state.activeView.type));
+    document.body.classList.toggle("activityViewOpen",Object.hasOwn(personalViews,state.activeView.type) || ["games","photoGame"].includes(state.activeView.type));
     document.body.classList.toggle("audioViewOpen", ["audioLibrary", "audioSettings"].includes(state.activeView.type));
     document.body.classList.toggle("personalityGameOpen", state.activeView.type === "personalityGames");
     document.body.classList.toggle("auctionViewOpen", ["blindAuction", "staminaAuction", "auctionSettings", "auctionOwner", "auctionMarketInbox", "auctionEconomy", "auctionBlackHeart", "auctionBlackHeartGuide", "auctionFlamingHeart", "auctionExhibition", "auctionSeasons", "auctionDinner", "auctionCompare", "auctionScrapbook", "relationshipMap", "personalityGames", "punishmentChallenge"].includes(state.activeView.type));
@@ -1844,7 +2720,7 @@ function renderMessages() {
         return;
     }
 
-    if (["channel", "randomArray", "adventurePlay"].includes(state.activeView.type)) {
+    if (!getActiveServer()?.isLanding && ["channel", "randomArray", "adventurePlay"].includes(state.activeView.type)) {
         const focus = document.createElement("button");
         focus.type = "button";
         focus.className = "focusModeButton";
@@ -1863,6 +2739,8 @@ function renderMessages() {
         return;
     }
 
+    if (state.activeView.type === "games") return renderGameLibrary();
+    if (state.activeView.type === "photoGame") return renderPhotoGame();
     if (state.activeView.type === "oddCouple") return renderOddCouple();
     if(Object.hasOwn(personalViews,state.activeView.type)) return renderPersonalPage();
     if (state.activeView.type === "stats") {
@@ -2020,7 +2898,7 @@ function renderMessages() {
         els.messages.appendChild(back);
     }
     const slideshowItems = getSlideshowItems(messages);
-    if (slideshowItems.length > 1) {
+    if (!getActiveServer()?.isLanding && slideshowItems.length > 1) {
         const slideshow = document.createElement("button");
         slideshow.type = "button";
         slideshow.className = "focusModeButton";
@@ -2126,6 +3004,7 @@ function shouldShowAttachment(attachment) {
 }
 
 function usesPhotoGrid() {
+    if (getActiveServer()?.isLanding) return false;
     if (state.activeView.type === "channel" && getChannelCategory(state.activeChannelId)?.isConnectionsCategory) return false;
     return state.activeView.type === "collection"
         || (state.activeView.type === "channel" && Boolean(getActiveChannel()?.isSavedArrayChannel))
@@ -4473,6 +5352,7 @@ async function toggleAttachmentFlag(ref, flag) {
 }
 
 function canSelectPhotos() {
+    if (getActiveServer()?.isLanding) return false;
     return ["channel", "collection", "randomArray"].includes(state.activeView.type);
 }
 
@@ -6210,6 +7090,8 @@ function auctionFormatDescription(format) {
     if (format?.type === "mystery") return `Blurred auction · ${auctionBlurStrength(format)} px blur until each result.`;
     if (format?.type === "theme") return `Special auction: photos from #${getChannelById(format.channelId)?.name || "the selected channel"}.`;
     if (format?.type === "dutch") return "Dutch auction · accept the asking price or wait for it to drop.";
+    if (format?.type === "survivor") return "Auction Survivor · Every five lots, the lowest score drops out. Score is cash plus the appraised value of photos won here. More wins break ties, then a random draw. Last bidder standing wins.";
+    if (format?.type === "collector") return "The Collector · First to win two photos in a secret set wins, or three in draws of 15 or more. Sets use channels, tags, reactions or special symbols. If nobody finishes, there’s no winner.";
     if (format?.type === "curator") return "Curator’s Cut · bid on three face-down cards. Reveal one shared clue instead of bidding on your turn. The winner picks one card, and one unchosen card carries to the next lot once.";
     if (format?.type === "choice") return "Choice Lot · the winner picks one of three photos. The other two return to the pool for future auctions.";
     if (format?.type === "bundle") return "Bundle auction · the winner takes both photos for one bid.";
@@ -6217,7 +7099,7 @@ function auctionFormatDescription(format) {
     return "Standard auction.";
 }
 function auctionFormatName(type) {
-    return { standard: "Standard", reserve: "Reserve", mystery: "Blurred", theme: "Themed", dutch: "Dutch", choice: "Choice Lot", curator: "Curator’s Cut", bundle: "Bundle", sealed: "Sealed bid", consignment: "Consignment" }[type] || "Format unrecorded";
+    return { standard: "Standard", reserve: "Reserve", mystery: "Blurred", theme: "Themed", dutch: "Dutch", choice: "Choice Lot", curator: "Curator’s Cut", survivor: "Auction Survivor", collector: "The Collector", bundle: "Bundle", sealed: "Sealed bid", consignment: "Consignment" }[type] || "Format unrecorded";
 }
 
 function getAuctionScouting(bidderIds, history = getAuctionHistory()) {
@@ -7064,12 +7946,12 @@ function watchWorkspaceHeartPhoto(image, attachment, { ref } = {}) {
 }
 
 function canOpenAutomaticHeartZone() {
-    return state.ready && state.isUnlocked && isHeartZonePopupEnabled() && !state.flamingHeartZone
+    return !getActiveServer()?.isLanding && state.ready && state.isUnlocked && isHeartZonePopupEnabled() && !state.flamingHeartZone
         && !state.flamingRewardDialog && getStaminaRun()?.phase !== "photoHold" && !document.querySelector("dialog[open]");
 }
 
 function scheduleHeartZone() {
-    const enabled = state.ready && state.isUnlocked && isHeartZonePopupEnabled();
+    const enabled = !getActiveServer()?.isLanding && state.ready && state.isUnlocked && isHeartZonePopupEnabled();
     document.body.classList.toggle("heartZoneChecksActive", enabled);
     if (!enabled) {
         clearTimeout(heartZoneTimer);
@@ -7900,7 +8782,7 @@ function saveAuctionChanges(changes, options = {}) {
 function buildNuclearAuctionResetPatch(settings) {
     const patch = {};
     Object.entries(settings || {}).forEach(([key, value]) => { if (!key.startsWith("auction") || key === "auctionFreshStartVersion") return; patch[key] = Array.isArray(value) ? [] : value && typeof value === "object" ? {} : typeof value === "boolean" ? false : typeof value === "number" ? 0 : typeof value === "string" ? "" : null; });
-    Object.assign(patch, { auctionBidders: [], auctionArchivedBidders: [], auctionOwnership: [], auctionHistory: [], auctionTrades: [], auctionMarketProposals: [], auctionConsignments: [], auctionOwnershipEvents: [], auctionDinnerHistory: [], auctionExhibitionHistory: [], auctionMilestones: [], auctionSeasonCompletions: [], auctionBlackHearts: [], auctionFlamingHearts: [], auctionFlamingRewards: [], auctionFlamingReactions: {}, auctionValueHistory: [], auctionBalances: {}, auctionSessions: {}, auctionRelationshipOverrides: {}, auctionScrapbookEdits: {}, auctionSeasonSizes: {}, auctionEconomy: {}, auctionPersonalitySettings: {}, auctionConsignment: {}, auctionRosterTopCount: 25, auctionHeartZonePopup: DEFAULT_STRUCTURE.settings.auctionHeartZonePopup, allowAuctionBotTrades: false, showAuctionOwners: true, auctionFreshStartVersion: 127 });
+    Object.assign(patch, { auctionBidders: [], auctionArchivedBidders: [], auctionOwnership: [], auctionHistory: [], auctionTrades: [], auctionMarketProposals: [], auctionConsignments: [], auctionOwnershipEvents: [], auctionDinnerHistory: [], auctionExhibitionHistory: [], auctionMilestones: [], auctionSeasonCompletions: [], auctionBlackHearts: [], auctionFlamingHearts: [], auctionFlamingRewards: [], auctionFlamingReactions: {}, auctionValueHistory: [], auctionBalances: {}, auctionSessions: {}, auctionRelationshipOverrides: {}, auctionScrapbookEdits: {}, auctionSeasonSizes: {}, auctionSeasonTargets: {}, auctionStaminaRules: {}, auctionEconomy: {}, auctionPersonalitySettings: {}, auctionConsignment: {}, auctionRosterTopCount: 25, auctionHeartZonePopup: DEFAULT_STRUCTURE.settings.auctionHeartZonePopup, allowAuctionBotTrades: false, showAuctionOwners: true, auctionFreshStartVersion: 127 });
     const hearts = [...(settings.auctionBlackHearts || []), ...(settings.auctionFlamingHearts || [])];
     const owners = new Set(hearts.map(heart => JSON.stringify([heart.serverId, heart.bidderId])));
     patch.auctionBlackHearts = settings.auctionBlackHearts || [];
@@ -8031,17 +8913,24 @@ async function getAuctionPersonalityPortraitCandidates(server) {
 
 function renderAuctionPersonalityCreation() {
     const serverId = getActiveServer()?.id, people = getAuctionBidders(), section = document.createElement("section"); section.className = "settingsCategory";
-    const title = document.createElement("h4"); title.textContent = "Create personalities";
+    const title = document.createElement("h4"); title.textContent = "Create characters";
     const help = document.createElement("p"); help.textContent = `${people.length} personalities in this server. Preview up to 30 new people with random local portraits and strategies. Nothing changes until you save.`;
-    const label = document.createElement("label"); label.className = "auctionCreateCount"; label.textContent = "Number of new personalities (1–30)"; const input = document.createElement("input"); input.type = "number"; input.min = "1"; input.max = "30"; input.step = "1"; input.inputMode = "numeric"; input.value = "1"; label.appendChild(input);
+    const label = document.createElement("label"); label.className = "auctionCreateCount"; label.textContent = "Number of new personalities (1–30)"; const input = document.createElement("input"); input.type = "number"; input.min = "1"; input.max = "30"; input.step = "1"; input.inputMode = "numeric"; input.value = String(state.auctionPersonalityDraft?.serverId === serverId ? state.auctionPersonalityDraft.people.length : 1); label.appendChild(input);
     const create = document.createElement("button"); create.type = "button"; create.textContent = "Preview personalities"; create.className = "adventurePrimary";
     create.addEventListener("click", async () => { const amount = Number(input.value); if (!input.value.trim() || !Number.isInteger(amount) || amount < 1 || amount > 30) { alert("Choose a whole number from 1 to 30."); return; } if (state.auctionPersonalityCreationBusy) return; if (state.auctionPersonalityDraft && !confirm("Replace the unsaved personality preview?")) return; state.auctionPersonalityCreationBusy = true; create.disabled = true; create.textContent = "Finding local portraits…"; try { const candidates = await getAuctionPersonalityPortraitCandidates(getActiveServer()); if (getActiveServer()?.id !== serverId || state.activeView.type !== "auctionSettings") return; const existing = getAuctionBidders(), proposed = []; for (let i = 0; i < amount; i++) proposed.push(proposeAuctionPersonality(candidates, existing, proposed)); await ensureAuctionPhotoRefsLoaded(proposed.map((person) => person.avatarRef)); if (getActiveServer()?.id !== serverId || state.activeView.type !== "auctionSettings") return; state.auctionPersonalityDraft = { serverId, people: proposed }; renderMessages(); } catch (error) { console.error(error); alert(`Could not prepare the preview. ${error?.message || "Please try again."}`); } finally { state.auctionPersonalityCreationBusy = false; create.disabled = false; create.textContent = "Preview personalities"; } });
-    section.append(title, help, label, create);
+    const batch = uiNode("div",null,"clubActions");
+    batch.append(label,create);
+    section.append(title, help, batch);
     if (state.auctionPersonalityNotice) { const notice = document.createElement("p"); notice.setAttribute("role", "status"); notice.textContent = state.auctionPersonalityNotice; section.appendChild(notice); }
     const draft = state.auctionPersonalityDraft?.serverId === serverId ? state.auctionPersonalityDraft : null;
     if (draft) {
-        const preview = document.createElement("section"), heading = document.createElement("h4"), note = document.createElement("p"); heading.textContent = `Preview · ${draft.people.length} unsaved`; note.textContent = "Edit a name or reroll that whole personality, including her portrait and strategy. Your preview stays in memory until saved or canceled; it is not saved across a reload."; preview.append(heading, note);
-        draft.people.forEach((bidder, index) => { const row = document.createElement("div"); row.className = "auctionProfile auctionDraftProfile"; row.appendChild(auctionProfilePhoto(bidder.avatarRef, bidder.name)); const nameLabel = document.createElement("label"); nameLabel.textContent = `Name ${index + 1}`; const name = document.createElement("input"); name.type = "text"; name.maxLength = 40; name.value = bidder.name; name.addEventListener("input", () => { bidder.name = name.value; }); nameLabel.appendChild(name); const strategy = document.createElement("span"); strategy.textContent = `Strategy: ${bidder.strategy?.name || "Balanced"}`; const reroll = document.createElement("button"); reroll.type = "button"; reroll.textContent = `Reroll ${index + 1}`; reroll.addEventListener("click", async () => { if (state.auctionPersonalityCreationBusy) return; state.auctionPersonalityCreationBusy = true; reroll.disabled = true; try { const candidates = await getAuctionPersonalityPortraitCandidates(getActiveServer()); if (getActiveServer()?.id !== serverId || state.activeView.type !== "auctionSettings" || state.auctionPersonalityDraft !== draft) return; const others = draft.people.filter((_, i) => i !== index); const replacement = proposeAuctionPersonality(candidates, getAuctionBidders(), others, bidder); replacement.personality.bioVariant = getAuctionBidders().length + index; await ensureAuctionPhotoRefsLoaded([replacement.avatarRef]); if (getActiveServer()?.id !== serverId || state.activeView.type !== "auctionSettings" || state.auctionPersonalityDraft !== draft) return; draft.people[index] = replacement; renderMessages(); } catch (error) { console.error(error); alert(error.message || "Could not reroll this personality."); } finally { state.auctionPersonalityCreationBusy = false; reroll.disabled = false; } }); row.append(nameLabel, strategy, reroll); preview.appendChild(row); });
+        const preview = document.createElement("section"), heading = document.createElement("h4"), note = document.createElement("p"); heading.textContent = `Preview · ${draft.people.length} unsaved`; note.textContent = "Choose a strategy and spending style for each character. Reroll replaces the whole card. Save before reloading."; const cards = uiNode("div",null,"clubGrid"); preview.append(heading, note, cards);
+        draft.people.forEach((bidder, index) => { const row = document.createElement("div"); row.className = "auctionProfile auctionDraftProfile"; row.appendChild(auctionProfilePhoto(bidder.avatarRef, bidder.name)); const nameLabel = document.createElement("label"); nameLabel.textContent = `Name ${index + 1}`; const name = document.createElement("input"); name.type = "text"; name.maxLength = 40; name.value = bidder.name; name.addEventListener("input", () => { bidder.name = name.value; }); nameLabel.appendChild(name); row.append(nameLabel);
+            auctionChoice(row,"Strategy",AUCTION_PERSONALITY_STRATEGIES.map(s=>s.name),bidder.strategy.name,
+                value => bidder.strategy = structuredClone(AUCTION_PERSONALITY_STRATEGIES.find(s=>s.name === value)));
+            auctionChoice(row,"Spending",["saver","balanced","spender"],bidder.personality.moneyStyle,
+                value => bidder.personality.moneyStyle = value);
+             const reroll = document.createElement("button"); reroll.type = "button"; reroll.textContent = `Reroll ${index + 1}`; reroll.addEventListener("click", async () => { if (state.auctionPersonalityCreationBusy) return; state.auctionPersonalityCreationBusy = true; reroll.disabled = true; try { const candidates = await getAuctionPersonalityPortraitCandidates(getActiveServer()); if (getActiveServer()?.id !== serverId || state.activeView.type !== "auctionSettings" || state.auctionPersonalityDraft !== draft) return; const others = draft.people.filter((_, i) => i !== index); const replacement = proposeAuctionPersonality(candidates, getAuctionBidders(), others, bidder); replacement.personality.bioVariant = getAuctionBidders().length + index; await ensureAuctionPhotoRefsLoaded([replacement.avatarRef]); if (getActiveServer()?.id !== serverId || state.activeView.type !== "auctionSettings" || state.auctionPersonalityDraft !== draft) return; draft.people[index] = replacement; renderMessages(); } catch (error) { console.error(error); alert(error.message || "Could not reroll this personality."); } finally { state.auctionPersonalityCreationBusy = false; reroll.disabled = false; } }); row.append(reroll); cards.appendChild(row); });
         const status = document.createElement("p"); status.setAttribute("role", "status"); preview.appendChild(status);
         const save = document.createElement("button"); save.type = "button"; save.className = "adventurePrimary"; save.textContent = "Save these personalities"; save.addEventListener("click", async () => { if (state.auctionPersonalityCreationBusy || state.auctionPersonalityDraft !== draft || getActiveServer()?.id !== serverId) return; const names = draft.people.map((bidder) => String(bidder.name || "").trim()); if (names.some((name) => !name || name.length > 40)) { status.textContent = "Give each personality a name of 1–40 characters."; return; } state.auctionPersonalityCreationBusy = true; save.disabled = true; status.textContent = "Checking portraits and saving locally…"; let saved = false; try { await ensureAuctionPhotoRefsLoaded(draft.people.map((person) => person.avatarRef)); if (state.auctionPersonalityDraft !== draft || getActiveServer()?.id !== serverId || state.activeView.type !== "auctionSettings") return; for (const person of draft.people) { const attachment = findAttachment(person.avatarRef); if (!attachment || !shouldShowAttachment(attachment) || getChannelServer(person.avatarRef.channelId)?.id !== serverId || getChannelById(person.avatarRef.channelId)?.hidden || getChannelCategory(person.avatarRef.channelId)?.hidden) throw new Error("A preview portrait is no longer available or visible. Reroll that personality before saving."); } await saveAuctionChanges(() => { const existing = (state.structure.settings.auctionBidders || []).filter((person) => person.serverId === serverId), used = new Set(existing.map((person) => auctionPhotoKey(person.avatarRef))); for (const person of draft.people) { const key = auctionPhotoKey(person.avatarRef); if (used.has(key)) throw new Error("A portrait is already in use. Reroll that personality before saving."); used.add(key); } const created = draft.people.map((person, i) => ({ ...structuredClone(person), name: names[i], personality: { ...structuredClone(person.personality), bioVariant: existing.length + i } })); return { auctionBidders: [...(state.structure.settings.auctionBidders || []), ...created] }; }); saved = true; if (state.auctionPersonalityDraft === draft) state.auctionPersonalityDraft = null; state.auctionPersonalityNotice = `${draft.people.length} ${draft.people.length === 1 ? "personality" : "personalities"} saved locally.`; } catch (error) { console.error("Personality save failed:", error); status.textContent = error?.name === "Error" && /portrait/i.test(error.message) ? error.message : auctionSaveErrorMessage(error); } finally { state.auctionPersonalityCreationBusy = false; save.disabled = false; } if (saved) { try { renderChannels(); if (getActiveServer()?.id === serverId && state.activeView.type === "auctionSettings") renderMessages(); } catch (error) { console.error("Personalities saved, but the page could not refresh:", error); status.textContent = "Saved locally. Reopen Auction settings to refresh the list."; } } });
         const cancel = document.createElement("button"); cancel.type = "button"; cancel.textContent = "Cancel preview"; cancel.addEventListener("click", () => { if (state.auctionPersonalityCreationBusy) return; state.auctionPersonalityDraft = null; renderMessages(); }); preview.append(save, cancel); section.appendChild(preview);
@@ -8213,17 +9102,142 @@ function renderCuratorCards(game, refs) {
 }
 
 
+function survivorField(game) {
+    const out = new Set(game.results.map(r => r.eliminatedId).filter(Boolean));
+    return ["john", ...game.bidders.map(b => b.id)].filter(id => !out.has(id));
+}
+
+// Freeze qualifying photos at the draw, so editing tags cannot change a saved objective.
+function dealCollectorGoals(game) {
+    const ids = ["john", ...game.bidders.map(b => b.id)];
+    const traits = new Map(), keys = game.sequence.map(auctionPhotoKey);
+    const target = game.sequence.length >= 15 ? 3 : 2;
+    for (const ref of game.sequence) {
+        const { channelId, tags, emojis } = auctionPhotoTraits(ref);
+        const labels = ["#" + (getChannelById(channelId)?.name || "Original channel"), ...tags.map(tag => "Tag · " + tag), ...emojis.map(e => "Reaction · " + e)];
+        for (const label of new Set(labels)) {
+            if (!traits.has(label)) traits.set(label,[]);
+            traits.get(label).push(auctionPhotoKey(ref));
+        }
+    }
+    const possible = shuffledCopy([...traits].filter(([,matches]) => matches.length >= target + 1 && matches.length <= keys.length * .65));
+    const goals = [], seen = new Set();
+    function add(label, matches) {
+        const signature = JSON.stringify([...matches].sort());
+        if (seen.has(signature)) return;
+        seen.add(signature);
+        goals.push({label, matches, target});
+    }
+    for (const [label,matches] of possible) {
+        add(label,matches);
+        if (goals.length === ids.length) break;
+    }
+    // A small or untagged gallery can still support distinct sets. Each seal marks a rotating subset.
+    const deck = shuffledCopy(keys);
+    const seals = ["☀ Sun","☾ Moon","♛ Crown","✦ Star","⚓ Anchor","♞ Knight","♦ Diamond","♣ Clover","♠ Spade"];
+    const width = Math.max(target + 1, Math.ceil(keys.length / 3));
+    for (let i = 0; goals.length < ids.length && i < keys.length * 2; i++) {
+        const offset = i % keys.length;
+        const size = width + Math.floor(i / keys.length);
+        add(seals[goals.length], deck.concat(deck).slice(offset, offset + size));
+    }
+    if (goals.length < ids.length) throw new Error("Choose more distinct photos for this collection.");
+    return Object.fromEntries(shuffledCopy(ids).map((id,i) => [id,goals[i]]));
+}
+
+function collectorCount(goal,id,results) {
+    return results.filter(r => r.ownerId === id && goal.matches.includes(auctionPhotoKey(r.ref))).length;
+}
+
+function scoreAuctionChallenge(game,results,balances) {
+    const result = results.at(-1);
+    if (result.format === "collector") {
+        const goal = game.auctionFormat.goals[result.ownerId];
+        if (goal && collectorCount(goal,result.ownerId,results) >= goal.target) result.challengeWinner = result.ownerId;
+    }
+    if (result.format !== "survivor") return;
+    if (result.ownerId) result.survivorValue = auctionMarketValue({ref:result.ref,price:result.price},getAuctionMarketData(game.serverId));
+    if (results.length % 5) return;
+    const standings = shuffledCopy(survivorField(game)).map(id => {
+        const won = results.filter(r => r.ownerId === id);
+        return {id, wins:won.length, score:balances[id] + won.reduce((sum,r) => sum + r.survivorValue,0)};
+    }).sort((a,b) => b.score-a.score || b.wins-a.wins);
+    result.cutStandings = standings;
+    result.eliminatedId = standings.at(-1).id;
+    if (standings.length === 2) result.challengeWinner = standings[0].id;
+}
+
+function showAuctionChallenge(parent,game) {
+    const {type,goals} = game.auctionFormat || {};
+    if (!["survivor","collector"].includes(type)) return;
+    const box = uiNode("section",null,"auctionChallenge");
+    const last = game.results.at(-1), winner = last?.challengeWinner;
+    const final = game.screen === "results" || winner || game.index >= game.sequence.length;
+    const heading = auctionFormatName(type) + (winner ? " · " + getAuctionOwnerName(winner) + " wins!" : final ? " · No winner" : "");
+    box.append(uiNode("strong",heading));
+    if (type === "collector") {
+        for (const [id,goal] of Object.entries(goals)) {
+            if (!final && id !== "john") continue;
+            const count = collectorCount(goal,id,game.results);
+            const current = game.screen === "play" && goal.matches.includes(auctionPhotoKey(game.sequence[game.index]));
+            const row = uiNode("div",null,current ? "isMatch" : "");
+            row.append(uiNode("span", (final ? getAuctionOwnerName(id) : "Your set") + " · " + goal.label),
+                uiNode("b", (current ? "Match!  " : "") + count + "/" + goal.target));
+            box.append(row);
+        }
+        if (!final) {
+            const remaining = game.sequence.slice(game.index).filter(ref => goals.john.matches.includes(auctionPhotoKey(ref))).length;
+            box.append(uiNode("small",remaining + " matching photos left in the draw · Rival sets stay secret until the results."));
+        }
+    } else {
+        const field = survivorField(game);
+        if (!final) box.append(uiNode("small", (field.includes("john") ? "" : "Spectating · ") + field.length + " left · Next cut after lot " + (game.index - game.index % 5 + 5)));
+        if (last?.eliminatedId || final) {
+            for (const r of game.results.filter(r => r.eliminatedId && (final || r === last))) {
+                const line = uiNode("details");
+                line.append(uiNode("summary","Lot " + (game.results.indexOf(r)+1) + " · " + getAuctionOwnerName(r.eliminatedId) + " eliminated"));
+                for (const standing of r.cutStandings) line.append(uiNode("p",getAuctionOwnerName(standing.id) + " · " + auctionMoney(standing.score) + " · " + standing.wins + " photos"));
+                box.append(line);
+            }
+        }
+        if (!final) {
+            const scores = field.map(id => {
+                const cash = id === "john" ? game.remaining : game.balances[id];
+                const score = game.results.reduce((sum,r) => sum + (r.ownerId === id ? r.survivorValue : 0),cash);
+                return {id,score};
+            }).sort((a,b)=>b.score-a.score);
+            box.append(uiNode("small",scores.map(s => getAuctionOwnerName(s.id) + " " + auctionMoney(s.score)).join(" · ")));
+        }
+    }
+    parent.append(box);
+}
+
 function createOpenAuctionLot(game) {
     const refs = auctionLotRefs(game), type = auctionRoundType(game);
     const seller = game.consignmentLots?.[auctionPhotoKey(refs[0])]?.sellerId, minimum = type === "reserve" ? Math.max(1, Number(game.auctionFormat.minimum) || 5) : 1;
-    const order = ["john", ...game.bidders.map((bidder) => bidder.id)].filter((id) => id !== seller);
+    const order = type === "survivor" ? survivorField(game) : ["john", ...game.bidders.map((bidder) => bidder.id)].filter((id) => id !== seller);
     if (type === "curator") return createCuratorAuctionLot(game, refs, order, minimum);
     const caps = {}, explanations = {}, choices = {}, values = getAuctionTradeValues(), market = getAuctionMarketData(game.serverId);
     const photos = refs.map((ref, index) => ({ ref, index, quality: (auctionTradeValue(ref, values) - 25) / 75, ranked: values.has(auctionPhotoKey(ref)), available: Boolean(findAttachment(ref)), marketValue: auctionMarketValue({ ref }, market) }));
-    game.bidders.filter((bidder) => bidder.id !== seller).forEach((bidder) => {
+    game.bidders.filter((bidder) => order.includes(bidder.id)).forEach((bidder) => {
         const competitors = order.filter((id) => id !== bidder.id);
         const bids = photos.map((photo) => {
             const explanation = {}, bid = photo.available ? auctionBotBid(bidder, game, photo.quality, competitors, photo.ref, explanation, photo.marketValue) : 0;
+            if (photo.available && type === "collector") {
+                const goal = game.auctionFormat.goals[bidder.id];
+                const cash = game.balances[bidder.id];
+                const need = goal.target - collectorCount(goal,bidder.id,game.results);
+                const match = goal.matches.includes(auctionPhotoKey(photo.ref));
+                const limit = match ? Math.min(cash,Math.max(Math.round(bid * 1.45),Math.ceil(cash * (need === 1 ? .86 : .7 / need)))) : Math.floor(bid * .45);
+                explanation.passed = !limit;
+                explanation.allIn = limit > 0 && limit === cash;
+                return {...photo,bid:limit,explanation};
+            }
+            if (photo.available && type === "survivor") {
+                const ceiling = Math.floor(photo.marketValue * (game.index % 5 === 4 ? 1.1 : 1.35));
+                const limit = Math.min(bid,ceiling);
+                return {...photo,bid:limit,explanation:{...explanation,allIn:limit > 0 && limit === game.balances[bidder.id]}};
+            }
             return { ...photo, bid, explanation };
         });
         const favorite = bids.sort((a, b) => b.bid - a.bid || auctionPersonalScore(bidder, b.ref, values) - auctionPersonalScore(bidder, a.ref, values))[0];
@@ -8329,6 +9343,7 @@ function renderAuctionBidderStatus(game, lot, sellerId, stamina = null) {
     strip.setAttribute("aria-label", "Bidder status");
     const people = [{ id: "john", name: "John" }, ...(game.bidders || [])];
     people.forEach((person) => {
+        if (game.auctionFormat?.type === "survivor" && !lot.order.includes(person.id)) return;
         const card = document.createElement("div"), active = lot.order[lot.turnIndex] === person.id;
         const role = person.id === sellerId ? "Seller" : lot.highBidder === person.id ? "Leading" : lot.passed.includes(person.id) || stamina?.[person.id] === 0 ? "Out" : active ? "Up next" : "Bidding";
         card.className = `auctionBidderChip${role === "Out" ? " isOut" : ""}${role === "Leading" ? " isLeading" : ""}${active ? " isActive" : ""}`;
@@ -8338,10 +9353,10 @@ function renderAuctionBidderStatus(game, lot, sellerId, stamina = null) {
         const cash = person.id === "john" ? game.remaining : game.balances[person.id];
         name.textContent = person.name;
         if (stamina) {
-            const isJohn = person.id === "john", points = stamina[person.id], level = staminaLevel(points);
-            const reading = isJohn ? `${points}/${STAMINA_MAX} stamina` : STAMINA_LEVELS[level];
+            const isJohn = person.id === "john", points = stamina[person.id], max = game.startStamina?.[person.id] ?? DEFAULT_STAMINA, level = staminaLevel(points, max);
+            const reading = isJohn ? `${points}/${max} stamina` : STAMINA_LEVELS[level];
             const meter = uiNode("progress", null, "auctionStaminaMeter");
-            meter.max = isJohn ? STAMINA_MAX : STAMINA_LEVELS.length - 1;
+            meter.max = isJohn ? max : STAMINA_LEVELS.length - 1;
             meter.value = isJohn ? points : level;
             meter.setAttribute("aria-label", `${person.name}’s stamina`);
             meter.setAttribute("aria-valuetext", reading);
@@ -8434,7 +9449,7 @@ async function resolveAuctionBid(amount, expectedIndex, openLot = null, choiceIn
         const activeBidders = game.bidders.map((bidder) => currentBidders.get(bidder.id) || bidder), bidderIds = ["john", ...activeBidders.map((bidder) => bidder.id)];
         const ranked = getAuctionTradeValues().has(auctionPhotoKey(refs[0]));
         const marketValue = openLot ? undefined : auctionMarketValue({ ref: refs[0] }, getAuctionMarketData(game.serverId));
-        const bids = openLot ? bidderIds.map((id) => ({ id, bid: Math.max(0, ...openLot.events.filter((event) => event.id === id && ["bid", "accept"].includes(event.action)).map((event) => event.amount)), explanation: id === "john" ? undefined : { ranked, ...openLot.explanations[id], minimum, available, seller: id === consignment?.sellerId } })) : [{ id: "john", bid: available && consignment?.sellerId !== "john" ? amount : 0 }, ...activeBidders.map((bidder) => { const explanation = {}; const bid = available && bidder.id !== consignment?.sellerId ? auctionBotBid(bidder, game, quality, bidderIds.filter((id) => id !== bidder.id), refs[0], explanation, marketValue) : 0; return { id: bidder.id, bid: bid >= minimum ? bid : 0, explanation: { ...explanation, ranked, minimum, available, seller: bidder.id === consignment?.sellerId } }; })];
+        const bids = openLot ? (format === "survivor" ? openLot.order : bidderIds).map((id) => ({ id, bid: Math.max(0, ...openLot.events.filter((event) => event.id === id && ["bid", "accept"].includes(event.action)).map((event) => event.amount)), explanation: id === "john" ? undefined : { ranked, ...openLot.explanations[id], minimum, available, seller: id === consignment?.sellerId } })) : [{ id: "john", bid: available && consignment?.sellerId !== "john" ? amount : 0 }, ...activeBidders.map((bidder) => { const explanation = {}; const bid = available && bidder.id !== consignment?.sellerId ? auctionBotBid(bidder, game, quality, bidderIds.filter((id) => id !== bidder.id), refs[0], explanation, marketValue) : 0; return { id: bidder.id, bid: bid >= minimum ? bid : 0, explanation: { ...explanation, ranked, minimum, available, seller: bidder.id === consignment?.sellerId } }; })];
         const ordered = shuffledCopy(bids).sort((a, b) => b.bid - a.bid);
         const winner = available ? (openLot ? bids.find((bid) => bid.id === openLot.highBidder) : ordered[0].bid > 0 ? ordered[0] : null) : null;
         const price = !winner ? 0 : openLot ? openLot.highBid : format === "sealed" ? winner.bid : Math.min(winner.bid, Math.max(minimum, (ordered[1]?.bid || 0) + 1));
@@ -8480,6 +9495,7 @@ async function resolveAuctionBid(amount, expectedIndex, openLot = null, choiceIn
             const ownership = winner ? [...before.filter((entry) => !consignment || entry.serverId !== game.serverId || !wonKeys.has(auctionPhotoKey(entry.ref))), ...photoPrices.map((photo) => ({ ...photo, serverId: game.serverId, ownerId: winner.id, auctionId: game.auctionId, acquiredAt: result.createdAt, ...(consignment ? { acquiredVia: "consignment", previousOwnerId: consignment.sellerId } : {}), ...(format === "bundle" ? { acquiredVia: "bundle" } : {}) }))] : before;
             const milestones = auctionNewMilestones(game.serverId, before, ownership, result);
             if (milestones.length) result.milestones = milestones;
+            scoreAuctionChallenge(game,nextResults,balances);
             const session = snapshotAuctionSession(game, { screen: "reveal", index: nextIndex, results: nextResults, remaining: balances.john, balances: nextBalances, bidders: nextBidders, dialogue: shownDialogue, openLot: null, ...(format === "curator" ? { curatorCarry: null, ...carry } : {}) });
             const changes = { auctionHistory: [...(settings.auctionHistory || []), result], auctionOwnership: ownership, auctionBalances: { ...(settings.auctionBalances || {}), [game.serverId]: balances }, auctionSessions: { ...(settings.auctionSessions || {}), [game.serverId]: session }, auctionBidders: (settings.auctionBidders || []).map((bidder) => evolvedById.get(bidder.id) || bidder) };
             if (hearts.length) changes.auctionBlackHearts = hearts;
@@ -8495,7 +9511,7 @@ async function resolveAuctionBid(amount, expectedIndex, openLot = null, choiceIn
 }
 
 function getSecondChanceAuctionRefs(game) {
-    if (game.screen !== "reveal" || game.index !== game.sequence.length || game.secondChanceStart != null || game.auctionFormat?.type === "curator") return [];
+    if (game.screen !== "reveal" || game.index !== game.sequence.length || game.secondChanceStart != null || ["curator","survivor","collector"].includes(game.auctionFormat?.type)) return [];
     if (game.remaining < 1 && !Object.values(game.balances).some((value) => value >= 1)) return [];
     const held = unavailableFlamingPhotoKeys(), seen = new Set();
     return game.results.filter((round) => !round.ownerId && !round.sellerId).flatMap((round) => round.lotRefs || [round.ref]).filter((ref) => {
@@ -8549,7 +9565,7 @@ async function continueAuctionAfterReveal() {
     if (game.saving || game.screen !== "reveal" || !game.results.length) return;
     game.saving = true; renderMessages();
     try {
-        const finished = game.index >= game.sequence.length;
+        const finished = game.index >= game.sequence.length || game.results.at(-1)?.challengeWinner;
         if (!finished) await ensureAuctionPhotoRefsLoaded(getAuctionOwnership(game.serverId).map(({ ref }) => ref));
         const isLastLot = finished || getAuctionSeasonLeader(game.serverId);
         if (isLastLot) {
@@ -8558,7 +9574,7 @@ async function continueAuctionAfterReveal() {
         }
         const sessions = { ...(state.structure.settings.auctionSessions || {}) };
         let dialogue = null, dialogueCount = game.dialogueCount || 0, lastDialogueRound = game.lastDialogueRound, nextLot = null;
-        dialogue = nextAuctionDialogue(game, game.bidders, game.results[game.results.length - 1]);
+        dialogue = nextAuctionDialogue(game, game.auctionFormat.type === "survivor" ? game.bidders.filter(b => survivorField(game).includes(b.id)) : game.bidders, game.results[game.results.length - 1]);
         if (dialogue) { dialogueCount += 1; lastDialogueRound = game.index; }
         if (["open", "dutch"].includes(game.biddingMode)) nextLot = createOpenAuctionLot(game);
         sessions[game.serverId] = snapshotAuctionSession(game, { screen: "play", dialogue, dialogueCount, lastDialogueRound, openLot: nextLot });
@@ -8574,6 +9590,8 @@ function getAuctionSeasonArchives(serverId = getActiveServer()?.id) {
 }
 
 function auctionSeasonTarget(serverId = getActiveServer()?.id) {
+    const custom = state.structure.settings.auctionSeasonTargets?.[serverId];
+    if (Number.isSafeInteger(custom) && custom >= 100) return custom;
     const latest = getAuctionSeasonArchives(serverId).at(-1);
     const start = auctionBalancedSeasonStart(serverId);
     return AUCTION_SEASON_TARGET_CENTS + ((!start || start === latest?.closedAt) ? latest?.carriedHeartValueCents || 0 : 0);
@@ -8583,9 +9601,10 @@ function getAuctionSeasonNumber(serverId) {
     return 1 + getAuctionSeasonArchives(serverId).reduce((last, archive) => Math.max(last, archive.number), 0);
 }
 
-function getAuctionSeasonFrontRunner(serverId, ownership, balances, market) {
+function getAuctionSeasonFrontRunner(serverId, ownership, balances, market, absent = null) {
     const totals = new Map();
-    const owners = new Set(["john", ...getSeasonAuctionBidders(serverId).map(({ id }) => id)]);
+    const lineup = absent ? getAuctionBidders(serverId).filter(b => !absent.includes(b.id)) : getSeasonAuctionBidders(serverId);
+    const owners = new Set(["john", ...lineup.map(({ id }) => id)]);
     for (const id of owners) totals.set(id, (Number(balances[id]) || 0) * 100);
     for (const item of ownership) {
         if (item.serverId === serverId && owners.has(item.ownerId)) {
@@ -8666,7 +9685,7 @@ function buildAuctionSeasonRollover(serverId, changes = {}, manual = false) {
         rosters.get(item.ownerId).push({ ...item, marketCents: Math.round(auctionMarketValue(item, market) * 100) });
     }
     const archive = {
-        serverId, number, closedAt, winner, records, manual,
+        serverId, number, closedAt, winner, records, manual, targetCents: auctionSeasonTarget(serverId),
         people: people.map(({ id, name }) => ({ id, name, balance: balances[id] || 0, roster: rosters.get(id) }))
     };
     archive.people = getAuctionSeasonStandings(archive, Object.keys(balances));
@@ -8767,7 +9786,9 @@ function recordAuctionSeriesCompletion(game) {
     const configured = Number(state.structure.settings.auctionSeasonSizes?.[game.serverId]);
     const seasonSize = nextSeries ? (Number.isInteger(configured) && configured >= 1 && configured <= 50 ? configured : 5) : previous.seasonSize;
     const format = Object.keys(game.consignmentLots || {}).length ? "consignment" : game.auctionFormat?.type || "standard";
-    return [...records, { serverId: game.serverId, auctionId: game.auctionId, seasonNumber: previous ? previous.seasonNumber + (nextSeries ? 1 : 0) : 1, seasonSize, format, startedAt: game.results[0]?.createdAt || new Date().toISOString(), finishedAt: new Date().toISOString(), startBalances: structuredClone(game.startBalances || {}), endBalances: { ...game.balances, john: game.remaining } }];
+    const collectionScores = format === "collector" ? Object.entries(game.auctionFormat.goals).map(([id,goal]) =>
+        ({ id, label:goal.label, target:goal.target, count:collectorCount(goal,id,game.results) })) : undefined;
+    return [...records, { serverId: game.serverId, auctionId: game.auctionId, collectionScores, seasonNumber: previous ? previous.seasonNumber + (nextSeries ? 1 : 0) : 1, seasonSize, format, challengeWinner: game.results.at(-1)?.challengeWinner, startedAt: game.results[0]?.createdAt || new Date().toISOString(), finishedAt: new Date().toISOString(), startBalances: structuredClone(game.startBalances || {}), endBalances: { ...game.balances, john: game.remaining } }];
 }
 
 function showAuctionSeasonRecap(archive) {
@@ -8776,46 +9797,209 @@ function showAuctionSeasonRecap(archive) {
     const stats = renderAuctionSeasonArchive(archive);
     stats.open = true;
     dialog.append(stats, uiNode("p", "Saved under Auctions → auction seasons."),
-        photoEditorButton("Choose personalities for the new season", () => {
+        photoEditorButton("Set up the new season", () => {
             dialog.close();
-            openAuctionSeasonLineup(archive.serverId);
+            openAuctionPanel("season");
         }));
 }
 
-function openAuctionSeasonLineup(serverId) {
-    const dialog = uiDialog(`Season ${getAuctionSeasonNumber(serverId)} lineup`);
-    const selected = new Set(getSeasonAuctionBidders(serverId).map(bidder => bidder.id));
-    const list = uiNode("fieldset");
-    list.appendChild(uiNode("legend", "Personalities eligible to enter auctions"));
-    const fields = getAuctionBidders(serverId).map(bidder => {
-        const input = photoEditorInput("checkbox", selected.has(bidder.id));
-        input.value = bidder.id;
-        photoEditorField(list, bidder.name, input);
+function openAuctionPanel(tab) {
+    state.auctionPanel = tab;
+    return openView("auctionSettings", "auction-settings");
+}
+
+function auctionField(parent, caption, input) {
+    const label = uiNode("label", caption, "clubField");
+    label.append(input);
+    parent.append(label);
+    return input;
+}
+
+function auctionChoice(parent, caption, values, current, update) {
+    const select = uiNode("select");
+    for (const value of values) select.add(new Option(value, value, false, value === current));
+    select.onchange = () => update(select.value);
+    auctionField(parent, caption, select);
+}
+
+function renderSeasonSetup(serverId) {
+    const season = getAuctionSeasonNumber(serverId);
+    const section = uiNode("section", null, "settingsCategory clubSetup");
+    const target = auctionSeasonTarget(serverId);
+    const leader = getAuctionSeasonFrontRunner(serverId, getAuctionOwnership(), getAuctionBalances(), getAuctionMarketData());
+    const progress = uiNode("progress");
+    progress.max = target;
+    progress.value = leader.assetCents;
+    progress.setAttribute("aria-label", "Season progress");
+    section.append(uiNode("h4", "Season " + season + " · Setup"),
+        uiNode("p", leader.assetCents ? getAuctionOwnerName(leader.id) + " leads with " + auctionMoney(leader.assetCents / 100) : "Choose who plays and how much it takes to win."), progress);
+    const amount = auctionField(section, "Finish target ($) · cash + photo value",
+        photoEditorInput("number", target / 100, {min:1, max:100000000, step:"0.01", required:true}));
+    const shortcuts = uiNode("div", null, "clubActions");
+    for (const n of [10000, 30000, 50000, 100000]) shortcuts.append(photoEditorButton(auctionMoney(n), () => amount.value = n));
+    const selected = new Set(getSeasonAuctionBidders(serverId).map(b => b.id));
+    const list = uiNode("div", null, "clubGrid");
+    const count = uiNode("h4");
+    const fields = getAuctionBidders(serverId).map(b => {
+        const input = photoEditorInput("checkbox", selected.has(b.id));
+        input.value = b.id;
+        const row = uiNode("label", null, "clubPick");
+        const info = uiNode("span", b.name);
+        info.append(uiNode("small", b.strategy?.name || "Balanced"));
+        row.append(input, auctionProfilePhoto(b.avatarRef,b.name), info);
+        list.append(row);
         return input;
     });
+    const update = () => count.textContent = "Lineup · " + fields.filter(f => f.checked).length + " of " + fields.length + " personalities";
+    list.onchange = update;
+    update();
+    const tools = uiNode("div", null, "clubActions");
+    for (const [label, checked] of [["Select all",true],["Clear",false]]) {
+        if (fields.length) tools.append(photoEditorButton(label, () => { fields.forEach(f => f.checked = checked); update(); }));
+    }
+    tools.append(photoEditorButton("Create characters", () => openAuctionPanel("create")));
     const status = uiNode("p");
-    status.setAttribute("role", "status");
-    const save = photoEditorButton("Save lineup", async () => {
-        if (getSavedAuctionSession(serverId)) {
-            status.textContent = "Finish or discard the active auction to change the lineup.";
+    status.setAttribute("role","status");
+    const save = photoEditorButton("Save season setup", () => commit());
+    const cash = photoEditorButton("Save & open photo auction", () => commit("blindAuction"));
+    const stamina = photoEditorButton("Save & open stamina auction", () => commit("staminaAuction"));
+    async function commit(mode) {
+        if (save.disabled) return;
+        if (mode && !fields.some(field => field.checked)) {
+            status.textContent = "Select at least one personality to play.";
             return;
         }
+        if (!amount.reportValidity()) return;
+        const cents = Math.round(amount.valueAsNumber * 100);
+        const absent = fields.filter(f => !f.checked).map(f => f.value);
         save.disabled = true;
         try {
             await saveAuctionChanges(() => {
-                if (getSavedAuctionSession(serverId)) throw new Error("An auction is already in progress.");
-                return { auctionSeasonSitOut: { ...state.structure.settings.auctionSeasonSitOut, [serverId]: fields.filter(field => !field.checked).map(field => field.value) } };
+                if (getActiveServer()?.id !== serverId || season !== getAuctionSeasonNumber(serverId)) throw new Error("Reopen setup for the current season.");
+                if (getSavedAuctionSession(serverId) || staminaInProgress(serverId) || state.blindAuction.saving) throw new Error("Finish the current auction before changing season rules.");
+                const current = getAuctionSeasonFrontRunner(serverId, getAuctionOwnership(), getAuctionBalances(), getAuctionMarketData(), absent);
+                if (cents <= current.assetCents) throw new Error("Choose a target above " + auctionMoney(current.assetCents / 100) + " or end the season from Auction seasons.");
+                const settings = state.structure.settings;
+                return { auctionSeasonTargets: {...settings.auctionSeasonTargets, [serverId]:cents},
+                    auctionSeasonSitOut: {...settings.auctionSeasonSitOut, [serverId]:absent} };
             });
-            dialog.close();
-            if (getActiveServer()?.id === serverId) render();
-        } catch (error) {
-            status.textContent = error.message || "Could not save the lineup.";
-        } finally {
-            save.disabled = false;
-        }
+            if (getActiveServer()?.id === serverId && state.activeView.type === "auctionSettings") {
+                renderChannels();
+                if (mode) await openView(mode, mode === "blindAuction" ? "blind-auction" : "stamina-auction");
+                else renderMessages();
+                uiNotice("Season " + season + " saved · " + auctionMoney(cents / 100) + " to win");
+            }
+        } catch (error) { status.textContent = error.message; }
+        finally { save.disabled = false; }
+    }
+    save.className = "adventurePrimary";
+    const links = uiNode("div", null, "clubActions");
+    links.append(cash, stamina,
+        photoEditorButton("End season & archives", () => openView("auctionSeasons","auction-seasons")));
+    section.append(shortcuts, count, uiNode("p","John always plays. Sitting out keeps a character’s profile and hearts. New characters join automatically."),
+        tools, list, uiNode("small","Changes apply to this season and carry forward. Saving preserves current scores."), save, status, links);
+    return section;
+}
+
+function staminaRules(serverId) {
+    const rules = state.structure.settings.auctionStaminaRules?.[serverId] || {};
+    const valid = n => Number.isInteger(n) && n >= 1 && n <= 1000;
+    return {john:valid(rules.john) ? rules.john : DEFAULT_STAMINA, ai:valid(rules.ai) ? rules.ai : DEFAULT_STAMINA,
+        solo:Number.isInteger(rules.solo) && rules.solo >= 1 && rules.solo <= 20 ? rules.solo : 3,
+        overrides:Object.fromEntries(Object.entries(rules.overrides || {}).filter(([,n]) => valid(n)))};
+}
+
+function renderStaminaSettings(serverId) {
+    const box = uiNode("section", null, "settingsCategory clubSetup");
+    const rules = staminaRules(serverId);
+    box.append(uiNode("h4","Starting stamina"), uiNode("p","Choose 1–1,000 points for new auctions in this workspace. A saved game keeps its original bars."));
+    const shared = photoEditorInput("checkbox",rules.john === rules.ai && !Object.keys(rules.overrides).length);
+    const link = uiNode("label",null,"clubPick");
+    link.append(shared, "Same stamina for everyone");
+    const group = uiNode("div", null, "clubGrid");
+    const number = n => photoEditorInput("number",n,{min:1,max:1000,step:1,required:true});
+    const everyone = auctionField(group,"Everyone",number(rules.john));
+    const john = auctionField(group,"John",number(rules.john));
+    const ai = auctionField(group,"AI default",number(rules.ai));
+    const individual = uiGroup("Individual AI starting points",uiNode("p","Leave blank to use the AI default."));
+    const grid = uiNode("div",null,"clubGrid");
+    const inputs = getAuctionBidders(serverId).map(b => {
+        const input = auctionField(grid,b.name,number(rules.overrides[b.id] ?? ""));
+        input.required = false;
+        return [b.id,input];
     });
-    dialog.append(uiNode("p", "Sitting out preserves a personality’s profile and hearts. New personalities enter the lineup automatically."), list, save, status,
-        photoEditorButton("Open auction settings to create personalities", () => { dialog.close(); openView("auctionSettings", "auction-settings"); }));
+    individual.append(grid);
+    const refresh = () => {
+        everyone.parentElement.hidden = !shared.checked;
+        john.parentElement.hidden = ai.parentElement.hidden = shared.checked;
+        individual.hidden = shared.checked || !inputs.length;
+        for (const [,input] of inputs) input.placeholder = ai.value;
+    };
+    shared.onchange = () => {
+        if (shared.checked) everyone.value = john.value;
+        else john.value = ai.value = everyone.value;
+        refresh();
+    };
+    ai.oninput = refresh;
+    refresh();
+    box.append(link,group,individual);
+    const solo = auctionField(box,"Free rounds when John is alone (1–20)",photoEditorInput("number",rules.solo,{min:1,max:20,step:1,required:true}));
+    const status = uiNode("p");
+    status.setAttribute("role","status");
+    const save = photoEditorButton("Save stamina",async () => {
+        if (!shared.checked && inputs.some(([,f])=>!f.validity.valid)) individual.open = true;
+        const same = shared.checked;
+        const fields = same ? [everyone,solo] : [john,ai,solo,...inputs.map(([,field])=>field)];
+        if (!fields.every(field => field.reportValidity())) return;
+        const next = {john:(same ? everyone : john).valueAsNumber, ai:(same ? everyone : ai).valueAsNumber,
+            solo:solo.valueAsNumber, overrides:same ? {} : Object.fromEntries(inputs.filter(([,f])=>f.value).map(([id,f])=>[id,f.valueAsNumber]))};
+        save.disabled = true;
+        try {
+            await saveAuctionChanges(() => ({auctionStaminaRules:{...state.structure.settings.auctionStaminaRules,[serverId]:next}}));
+            if (same) inputs.forEach(([,f]) => f.value = "");
+            status.textContent = "Saved for the next stamina auction.";
+        } catch (error) { status.textContent = auctionSaveErrorMessage(error); }
+        finally { save.disabled = false; }
+    });
+    save.className = "adventurePrimary";
+    box.oninput = () => status.textContent = "";
+    box.append(uiNode("small","Saving one shared value clears individual starting points. Rival bars still show ranges during play."),save,status,
+        photoEditorButton("Open stamina auction",() => openView("staminaAuction","stamina-auction")));
+    return box;
+}
+
+function renderCharacterLockers(serverId) {
+    const section = uiNode("section", null, "settingsCategory");
+    const grid = uiNode("div",null,"clubGrid clubLockers");
+    const active = new Set(getSeasonAuctionBidders(serverId).map(b=>b.id));
+    const balances = getAuctionBalances(serverId), market = getAuctionMarketData(serverId);
+    const ownership = getAuctionOwnership(serverId), flames = getAuctionFlamingHearts(serverId);
+    section.append(uiNode("h4","Character overview"),uiNode("p","Open a locker to browse photos, hearts and character details."),grid);
+    for (const person of [{id:"john",name:"John"},...getAuctionBidders(serverId)]) {
+        const {id,name} = person;
+        const locker = uiNode("article",null,"clubLocker");
+        const top = uiNode("div",null,"clubIdentity");
+        const info = uiNode("div");
+        info.append(uiNode("strong",name),uiNode("small",id === "john" ? "You" : (person.strategy?.name || "Balanced") + (active.has(id) ? " · Playing" : " · Sitting out")));
+        top.append(id === "john" ? uiNode("span","J","auctionBidderInitial") : auctionProfilePhoto(person.avatarRef,name),info);
+        const photos = ownership.filter(p=>p.ownerId===id);
+        const cash = balances[id] || 0;
+        const total = photos.reduce((sum,p)=>sum + auctionMarketValue(p,market),cash);
+        const actions = uiNode("div",null,"clubActions");
+        for (const [tab,title] of [["roster","Portfolio"],["profile","Profile"],...(newerUI() ? [["hearts","Hearts"]] : [])]) {
+            actions.append(photoEditorButton(title,async () => {
+                await openView("auctionOwner",id);
+                await ensureAuctionPhotoRefsLoaded(getAuctionViewRefs(id,tab === "hearts" ? "profile" : tab));
+                if (state.activeView.type === "auctionOwner" && state.activeView.id === id) { state.auctionOwnerTab = tab; renderMessages(); }
+            }));
+        }
+        locker.append(top, uiNode("strong",auctionMoney(total) + " total"),
+            uiNode("small",auctionMoney(cash) + " cash · " + photos.length + " photos"),
+            uiNode("small","🖤 " + getBlackHeartPodium(id).length + " black · 🔥 " + flames.filter(h=>h.bidderId===id).length + " flaming"),actions);
+        grid.append(locker);
+    }
+    section.append(photoEditorButton("Create characters",()=>openAuctionPanel("create")));
+    return section;
 }
 
 function renderAuctionSeasons() {
@@ -8853,7 +10037,7 @@ function renderAuctionSeasons() {
             endSeason.disabled = false;
         }
     });
-    page.append(heading, help, photoEditorButton("Edit season lineup", () => openAuctionSeasonLineup(serverId)), endSeason);
+    page.append(heading, help, photoEditorButton("Season setup & lineup", () => openAuctionPanel("season")), endSeason);
 
     for (const archive of getAuctionSeasonArchives(serverId).slice().reverse()) {
         page.appendChild(renderAuctionSeasonArchive(archive));
@@ -8894,7 +10078,7 @@ function renderAuctionSeasonArchive(archive) {
     const name = (id) => names.get(id) || "Former bidder";
     const leaders = standings.filter(({ place, assetCents }) => place === 1 && assetCents === archive.winner?.assetCents).map(({ name }) => name).join(" & ");
     const result = archive.winner ? `${leaders || name(archive.winner.id)} reached ${auctionMoney(archive.winner.assetCents / 100)}` : "Ended manually";
-    summary.textContent = `Season ${archive.number} · ${result} · ${new Date(archive.closedAt).toLocaleDateString()}`;
+    summary.textContent = `Season ${archive.number} · ${result}${archive.targetCents ? " of " + auctionMoney(archive.targetCents / 100) : ""} · ${new Date(archive.closedAt).toLocaleDateString()}`;
     box.appendChild(summary);
     box.addEventListener("toggle", () => {
         if (!box.open || box.children.length > 1) return;
@@ -8974,7 +10158,13 @@ function appendAuctionSeries(page, records, history, exchanges, name) {
             const secondChance = lots.filter((round) => round.secondChance);
             const detail = document.createElement("details"), label = document.createElement("summary");
             label.textContent = `Auction ${auctionIndex + 1} · ${auctionFormatName(entry.format || lots.find((lot) => lot.format)?.format || (lots.some((lot) => lot.sellerId) ? "consignment" : null))} · ${seasonDate(entry.finishedAt)} · ${sales.length}/${lots.length} sold`;
+            if (entry.challengeWinner) label.textContent += " · Winner " + name(entry.challengeWinner);
             detail.appendChild(label);
+            if (entry.collectionScores) detail.append(renderAuctionTable(["Collector", "Set", "Collected"],
+                entry.collectionScores.map(row => [name(row.id), row.label, row.count + "/" + row.target])));
+            for (const [i,lot] of lots.entries()) {
+                if (lot.eliminatedId) detail.append(uiNode("p", "Lot " + (i+1) + " · " + name(lot.eliminatedId) + " eliminated"));
+            }
             if (secondChance.length) {
                 const extra = document.createElement("p");
                 extra.textContent = `Second-chance sale · ${secondChance.filter((round) => round.ownerId).length}/${secondChance.length} photos sold`;
@@ -9928,6 +11118,7 @@ function renderAuctionOwnerChannel() {
     if (ownerId === "john" && state.auctionMarketNotice) { const notice = document.createElement("p"); notice.className = "auctionTradeDecision"; notice.setAttribute("role", "status"); notice.textContent = state.auctionMarketNotice; page.appendChild(notice); }
     if (ownerId !== "john") { const rename = document.createElement("button"); rename.type = "button"; rename.textContent = "Rename bidder"; rename.addEventListener("click", () => renameAuctionBidder(ownerId)); page.appendChild(rename); }
     const tabs = document.createElement("div"); tabs.className = "blindAuctionActions auctionOwnerTabs";
+    tabs.append(photoEditorButton("All lockers",()=>openAuctionPanel("characters")));
     const pendingCount = getAuctionTrades().filter((trade) => trade.status === "pending" && (trade.fromOwnerId === ownerId || trade.toOwnerId === ownerId)).length + (state.structure.settings.auctionMarketProposals || []).filter((proposal) => proposal.serverId === getActiveServer()?.id && proposal.ownerId === ownerId && proposal.status === "pending").length;
     (newerUI() ? [["roster","Portfolio"],["hearts","Hearts"],["profile","Statistics"],["trades","Trades ("+pendingCount+")"],["history","History"]] : [["roster", "Roster"], ["profile", "Profile & stats"], ["trades", `Pending trades${pendingCount ? ` (${pendingCount})` : ""}`]]).forEach(([value, text]) => { const button = document.createElement("button"); button.type = "button"; button.textContent = text; button.setAttribute("aria-pressed", String((state.auctionOwnerTab || "roster") === value)); button.addEventListener("click", async () => { state.auctionOwnerTab = value; await ensureAuctionPhotoRefsLoaded(getAuctionViewRefs(ownerId, value==="hearts"?"profile":value)); if (state.activeView.type === "auctionOwner" && state.activeView.id === ownerId) renderMessages(); }); tabs.appendChild(button); });
     page.appendChild(tabs);
@@ -10132,16 +11323,16 @@ function renderDutchAuctionControls(game, controls, available) {
     controls.appendChild(help);
 }
 
-const STAMINA_MAX = 100;
+const DEFAULT_STAMINA = 100;
 const STAMINA_LEVELS = ["Out", "Low", "Fading", "Steady", "Strong"];
 
-function staminaLevel(stamina) {
-    return Math.ceil(stamina / (STAMINA_MAX / (STAMINA_LEVELS.length - 1)));
+function staminaLevel(stamina, max = DEFAULT_STAMINA) {
+    return Math.min(STAMINA_LEVELS.length - 1, Math.ceil(stamina / max * (STAMINA_LEVELS.length - 1)));
 }
 
-function estimateJohnStamina(level, random = Math.random) {
-    const midpoint = (level - .5) * STAMINA_MAX / (STAMINA_LEVELS.length - 1);
-    return Math.max(1, Math.min(STAMINA_MAX, Math.round(midpoint + (random() - .5) * 36)));
+function estimateJohnStamina(level, random = Math.random, max = DEFAULT_STAMINA) {
+    const midpoint = (level - .5) * max / (STAMINA_LEVELS.length - 1);
+    return Math.max(1, Math.min(max, Math.round(midpoint + (random() - .5) * .36 * max)));
 }
 
 function getStaminaRun(serverId = getActiveServer()?.id) {
@@ -10195,10 +11386,13 @@ async function startStaminaRun(serverId, bidderIds) {
         if (!bidders.length || bidders.length > 8) throw new Error("Choose one to eight personalities.");
         const candidates = staminaGallery(serverId);
         if (!candidates.length) throw new Error("Add at least one unowned photo to play.");
+        const rules = staminaRules(serverId);
+        const startStamina = {john:rules.john};
+        for (const {id} of bidders) startStamina[id] = rules.overrides[id] ?? rules.ai;
         const run = { id: newLocalGameRecordId(), serverId, phase: "play",
             people: [{ id: "john", name: "John" }, ...bidders.map(({ id, name }) => ({ id, name }))],
-            stamina: Object.fromEntries(["john", ...bidders.map(({ id }) => id)].map(id => [id, STAMINA_MAX])),
-            freeRemaining: 3, results: [], ref: randomItem(candidates).ref };
+            startStamina, stamina: {...startStamina},
+            freeRemaining: rules.solo, results: [], ref: randomItem(candidates).ref };
         return staminaRunPatch(serverId, run, settings);
     });
 }
@@ -10310,13 +11504,14 @@ async function reopenStaminaControl() {
 }
 
 function createStaminaLot(run, opponents) {
-    const johnLevel = staminaLevel(run.stamina.john);
+    const max = run.startStamina?.john ?? DEFAULT_STAMINA;
+    const johnLevel = staminaLevel(run.stamina.john, max);
     const caps = {};
     for (const { id } of opponents) {
         const bidder = getAuctionBidders(run.serverId).find(item => item.id === id);
         const match = run.ref && bidder ? blackHeartBidPreference(bidder, run.ref) : 1;
-        const estimate = estimateJohnStamina(johnLevel);
-        const intensity = .7 + Math.min(1, estimate / 60) * .3;
+        const estimate = estimateJohnStamina(johnLevel, Math.random, max);
+        const intensity = .7 + Math.min(1, estimate / (.6 * max)) * .3;
         const planned = Math.max(1, Math.round((3 + 13 * Math.random()) * match * intensity));
         caps[id] = Math.min(run.stamina[id], estimate + 1, planned);
     }
@@ -10576,10 +11771,12 @@ function renderStaminaAuction() {
         intro.appendChild(recap);
     }
     if (!run || run.phase === "done") {
-        if (run) intro.append(uiNode("h3", run.stamina.john === 0 ? "John ran out of stamina" : "Three free rounds complete"),
+        if (run) intro.append(uiNode("h3", run.stamina.john === 0 ? "John ran out of stamina" : "Free rounds complete"),
             uiNode("p", `${run.results.length} lots played · ${run.results.filter(result => result.ownerId === "john").length} photos won`));
         if (run?.results.length) page.appendChild(renderLastStaminaLot(run));
-        intro.appendChild(uiNode("p", "You start with 100 stamina. Bidding goes around the table. Each raise spends the difference from your previous bid on that lot. Passing ends your bidding for that lot, and spent stamina stays spent. At zero, a bidder is out. If John runs out, personalities can bid for control. If John is the last bidder, he gets three free rounds."));
+        const rules = staminaRules(serverId);
+        intro.appendChild(uiNode("p", `You start with ${rules.john} stamina. Bidding goes around the table. Each raise spends the difference from your previous bid on that lot. Passing ends your bidding for that lot, and spent stamina stays spent. At zero, a bidder is out. If John runs out, personalities can bid for control. If John is the last bidder, he gets ${rules.solo} free round${rules.solo === 1 ? "" : "s"}.`));
+        intro.append(photoEditorButton("Customize stamina", () => openAuctionPanel("stamina")));
         const roster = uiNode("fieldset", null, "blindAuctionSetup");
         roster.appendChild(uiNode("legend", "Choose up to eight opponents"));
         const inputs = getSeasonAuctionBidders(serverId).map((bidder, index) => {
@@ -10610,7 +11807,7 @@ function renderStaminaAuction() {
     const profiles = new Map(getAuctionBidders(serverId).map(bidder => [bidder.id, bidder]));
     const bidders = run.people.slice(1).map(person => ({ ...person, avatarRef: profiles.get(person.id)?.avatarRef }));
     intro.append(uiNode("h3", `Photo ${run.results.length + 1}`), uiNode("p", `John has ${run.stamina.john} stamina available`),
-        renderAuctionBidderStatus({ bidders, balances: {} }, table, null, run.stamina));
+        renderAuctionBidderStatus({ bidders, balances: {}, startStamina:run.startStamina }, table, null, run.stamina));
     if (!lot && run.results.length) intro.appendChild(renderLastStaminaLot(run));
     if (lot?.events.length) {
         const recent = uiNode("details", null, "auctionBidTimeline");
@@ -10683,7 +11880,8 @@ async function prepareAuctionPreview(desired, aiCount, serverId, consignmentMode
     if (game.saving) return;
     if (staminaInProgress(serverId)) { alert("Finish the stamina auction in this workspace first."); return; }
     if (getSavedAuctionSession(serverId)) { alert("Resume or discard the unfinished auction first."); return; }
-    const minLots = consignmentMode || ["dutch", "choice", "curator", "bundle", "sealed"].includes(formatOptions?.type) ? 1 : 2;
+    if (!consignmentMode && formatOptions?.type === "survivor") desired = aiCount * 5;
+    const minLots = !consignmentMode && formatOptions?.type === "collector" ? 6 : consignmentMode || ["dutch", "choice", "curator", "bundle", "sealed"].includes(formatOptions?.type) ? 1 : 2;
     if (!Number.isInteger(desired) || desired < minLots || desired > 100 || !Number.isInteger(aiCount) || aiCount < 1 || aiCount > 8) { alert(`Choose ${minLots}–100 lots and 1–8 opponents.`); return; }
     const existing = getSeasonAuctionBidders(serverId), byId = new Map(existing.map((item) => [item.id, item])), mode = participantOptions?.mode === "manual" ? "manual" : "random";
     const ids = mode === "manual" ? [...new Set(participantOptions?.ids || [])] : shuffledCopy(existing).slice(0, aiCount).map((bidder) => bidder.id);
@@ -10714,7 +11912,7 @@ async function prepareAuctionPreview(desired, aiCount, serverId, consignmentMode
             const channelId = formatOptions.channelId || shuffledCopy(themes)[0];
             if (!themes.includes(channelId)) throw new Error(`Choose a theme channel with at least ${desired} available photos, or lower the photo count.`);
             auctionFormat = { type: "theme", channelId };
-        } else if (["dutch", "choice", "curator", "bundle", "sealed"].includes(manualFormat)) auctionFormat = { type: manualFormat };
+        } else if (["dutch", "choice", "curator", "bundle", "sealed", "collector", "survivor"].includes(manualFormat)) auctionFormat = { type: manualFormat };
         else auctionFormat = chooseAuctionFormat(candidates, desired, punishmentWeighted, censoredWeighted);
         if (auctionFormat.type === "mystery") auctionFormat.blur = auctionBlurStrength(formatOptions);
         const drawCandidates = auctionFormat.type === "theme" ? candidates.filter((item) => item.ref.channelId === auctionFormat.channelId) : candidates;
@@ -10784,6 +11982,7 @@ async function acceptAuctionPreview(serverId) {
         for (const item of getAuctionOwnership()) {
             if(Object.hasOwn(newGame.openingAssets,item.ownerId)) newGame.openingAssets[item.ownerId] += auctionMarketValue(item,startingMarket);
         }
+        if (newGame.auctionFormat.type === "collector") newGame.auctionFormat.goals = dealCollectorGoals(newGame);
         newGame.openLot = biddingMode === "sealed" ? null : createOpenAuctionLot(newGame);
         await saveAuctionChanges(() => {
             const settings = state.structure.settings;
@@ -10821,7 +12020,7 @@ function renderBlindAuction() {
         message.textContent = `Season ${game.closedSeason.number} ended. Season ${getAuctionSeasonNumber(serverId)} is ready.`;
         archive.type = "button"; archive.textContent = "View the season archive";
         archive.addEventListener("click", () => void openView("auctionSeasons", "auction-seasons"));
-        season.append(message, archive);
+        season.append(message, photoEditorButton("Set up season", () => openAuctionPanel("season")), archive);
         page.appendChild(season);
     }
     if (game.screen === "setup") {
@@ -10840,7 +12039,7 @@ function renderBlindAuction() {
         const participantLabel = document.createElement("label"); participantLabel.textContent = "Choose auction participants"; const participantMode = document.createElement("select"); [["random", "Random existing personalities"], ["manual", "Choose personalities"]].forEach(([value, text]) => { const option = document.createElement("option"); option.value = value; option.textContent = text; participantMode.appendChild(option); }); participantLabel.appendChild(participantMode); options.appendChild(participantLabel);
         const participantHelp = document.createElement("p"); participantHelp.textContent = "Auctions use existing personalities only. Create more in Auction settings; no one is created automatically."; options.appendChild(participantHelp);
         const personOptions = document.createElement("fieldset"), personLegend = document.createElement("legend"), personInputs = []; personLegend.textContent = "Select 1–8 personalities"; personOptions.appendChild(personLegend); personOptions.hidden = true; getSeasonAuctionBidders(serverId).forEach((bidder) => { const label = document.createElement("label"), input = document.createElement("input"); input.type = "checkbox"; input.value = bidder.id; label.append(input, document.createTextNode(` ${bidder.name} · ${bidder.strategy?.name || "Balanced"}`)); personOptions.appendChild(label); personInputs.push(input); }); options.appendChild(personOptions); participantMode.addEventListener("change", () => { const manual = participantMode.value === "manual"; personOptions.hidden = !manual; bots.disabled = manual; });
-        const settingsLink = document.createElement("button"); settingsLink.type = "button"; settingsLink.textContent = "Open auction settings / create personalities"; settingsLink.addEventListener("click", () => openView("auctionSettings", "auction-settings")); options.appendChild(settingsLink);
+        const settingsLink = document.createElement("button"); settingsLink.type = "button"; settingsLink.textContent = "Season setup & lineup"; settingsLink.addEventListener("click", () => openAuctionPanel("season")); options.appendChild(settingsLink);
         let consignmentToggle = null;
         if (getAuctionConsignmentSettings().enabled) { const label = document.createElement("label"); label.className = "auctionOptionToggle"; consignmentToggle = document.createElement("input"); consignmentToggle.type = "checkbox"; label.append(consignmentToggle, document.createTextNode(" Run a consignment auction (listed owned photos only)")); options.appendChild(label); const info = document.createElement("p"); info.textContent = `${getValidAuctionConsignments(serverId).length} valid listings in this server. Add or remove listings from each owner's roster. Sellers cannot bid on their own photos; unsold photos remain with their owners. Fee: ${getAuctionConsignmentSettings().feePercent}% of sale price.`; options.appendChild(info); consignmentToggle.addEventListener("change", () => { count.min = consignmentToggle.checked ? "1" : "2"; }); }
         const draft = game.formatDraft || {};
@@ -10855,19 +12054,28 @@ function renderBlindAuction() {
             label.appendChild(select);
             return { label, select };
         };
-        const format = formatField("Auction format", [["standard", "Standard"], ["reserve", "Reserve · $5 minimum"], ["mystery", "Blurred"], ["theme", "Themed · one channel"], ["dutch", "Dutch · descending price"], ["choice", "Choice Lot · pick one of three"], ["curator", "Curator’s Cut · face-down cards"], ["bundle", "Bundle · win both photos"], ["sealed", "Sealed bid · one hidden bid"]], draft.type);
+        const format = formatField("Auction format", [["standard", "Standard"], ["reserve", "Reserve · $5 minimum"], ["mystery", "Blurred"], ["theme", "Themed · one channel"], ["dutch", "Dutch · descending price"], ["choice", "Choice Lot · pick one of three"], ["survivor", "Auction Survivor"], ["collector", "The Collector"], ["curator", "Curator’s Cut · face-down cards"], ["bundle", "Bundle · win both photos"], ["sealed", "Sealed bid · one hidden bid"]], draft.type);
         const themeChannels = allChannels(getActiveServer()).filter((channel) => !channel.hidden && !getChannelCategory(channel.id)?.hidden);
         const theme = formatField("Theme channel", [["", "Random eligible channel"], ...themeChannels.map(({ id, name }) => [id, `#${name}`])], draft.channelId);
         const blurLabel = document.createElement("label"), blurInput = document.createElement("input"), blurText = document.createElement("span");
         blurInput.type = "range"; blurInput.min = "14"; blurInput.max = "40"; blurInput.value = auctionBlurStrength(draft);
         blurLabel.append(blurText, blurInput);
         const weights = createWeightedGameControls(game);
+        const challengeHelp = uiNode("p",null,"auctionFormatNotice");
         const syncFormat = () => {
             const consignment = Boolean(consignmentToggle?.checked), type = manual.checked ? format.select.value : "";
             game.formatDraft = { type, channelId: theme.select.value, blur: Number(blurInput.value) };
             const size = auctionLotSize(type);
             count.parentElement.firstChild.nodeValue = size > 1 ? `Number of lots · ${size} photos per lot` : "Number of photos";
-            count.min = consignment || ["dutch", "choice", "curator", "bundle", "sealed"].includes(type) ? "1" : "2";
+            const survivor = !consignment && type === "survivor";
+            const collector = !consignment && type === "collector";
+            count.parentElement.hidden = survivor;
+            count.disabled = survivor;
+            challengeHelp.hidden = !survivor && !collector;
+            const rivals = participantMode.value === "manual" ? personInputs.filter(f=>f.checked).length : Number(bots.value);
+            challengeHelp.textContent = challengeHelp.hidden ? "" : (survivor ? (rivals * 5) + " lots · " : "") + auctionFormatDescription({type});
+            if (collector && Number(count.value) < 6) count.value = "6";
+            count.min = collector ? "6" : consignment || ["dutch", "choice", "curator", "bundle", "sealed"].includes(type) ? "1" : "2";
             manualLabel.hidden = consignment;
             format.label.hidden = consignment || !manual.checked;
             theme.label.hidden = consignment || type !== "theme";
@@ -10875,7 +12083,9 @@ function renderBlindAuction() {
             blurText.textContent = `Blur strength for blurred auctions · ${blurInput.value} px`;
             weights.hidden = consignment || type === "theme";
         };
-        options.append(manualLabel, format.label, theme.label, blurLabel);
+        options.append(manualLabel, format.label, theme.label, blurLabel, challengeHelp);
+        [participantMode, ...personInputs].forEach(input => input.addEventListener("change",syncFormat));
+        bots.addEventListener("input",syncFormat);
         [manual, format.select, theme.select, consignmentToggle].filter(Boolean).forEach((element) => element.addEventListener("change", syncFormat));
         blurInput.addEventListener("input", syncFormat);
         syncFormat();
@@ -10931,6 +12141,7 @@ function renderBlindAuction() {
             outcome.textContent += ` ${entered.join(", ")} accepted the same price. ${getAuctionOwnerName(result.ownerId)} won the tie draw.`;
         }
         const wait = document.createElement("p"); wait.textContent = "The auction is paused here. Continue whenever you are ready."; intro.append(outcome, wait);
+        showAuctionChallenge(intro,game);
         (result.milestones || []).forEach((milestone) => { const award = document.createElement("p"); award.className = "auctionMilestoneNotice"; award.textContent = `✦ ${getAuctionOwnerName(milestone.bidderId)}: ${auctionMilestoneTitle(milestone)} · “${milestone.reaction}”`; intro.appendChild(award); });
         if (result.format === "curator") {
             if (result.curatorCarried) intro.appendChild(uiNode("p", "One face-down card carries over to the next lot."));
@@ -10971,7 +12182,7 @@ function renderBlindAuction() {
             trace.appendChild(row);
         }); page.appendChild(trace); }
         const closesSeason = Boolean(getAuctionSeasonLeader(serverId));
-        const next = document.createElement("button"); next.type = "button"; next.className = "adventurePrimary"; next.textContent = game.saving ? "Saving…" : closesSeason ? "Close season" : game.index >= game.sequence.length ? "View auction results" : result.lotRefs ? "Next lot" : "Next photo"; next.disabled = game.saving; next.addEventListener("click", continueAuctionAfterReveal);
+        const next = document.createElement("button"); next.type = "button"; next.className = "adventurePrimary"; next.textContent = game.saving ? "Saving…" : closesSeason ? "Close season" : (result.challengeWinner || game.index >= game.sequence.length) ? "View auction results" : result.lotRefs ? "Next lot" : "Next photo"; next.disabled = game.saving; next.addEventListener("click", continueAuctionAfterReveal);
         const secondChanceCount = closesSeason ? 0 : getSecondChanceAuctionRefs(game).length;
         if (secondChanceCount) {
             const offer = document.createElement("section"), heading = document.createElement("h4"), help = document.createElement("p"), start = document.createElement("button");
@@ -10989,7 +12200,8 @@ function renderBlindAuction() {
         const secondChance = isSecondChanceLot(game), offset = secondChance ? game.secondChanceStart : 0;
         intro.innerHTML = `${secondChance ? '<p class="auctionEyebrow">SECOND-CHANCE SALE</p>' : ""}<h3>${multi ? "Lot" : "Photo"} ${game.index + 1 - offset} of ${game.sequence.length - offset}</h3><p>John: $${game.remaining} available · ${game.sequence.length - game.index - 1} ${multi ? "lots" : "photos"} still to come</p>`;
         if (consignment) { const notice = document.createElement("p"); notice.className = "auctionFormatNotice"; notice.textContent = `Consigned by ${getAuctionOwnerName(consignment.sellerId)} · seller cannot bid · ${game.consignmentFeePercent || 0}% fee${ownLot ? " · pass to let the other bidders compete" : ""}.`; intro.appendChild(notice); }
-        if (auctionRoundType(game) !== "standard") { const format = document.createElement("p"); format.className = "auctionFormatNotice"; format.textContent = auctionFormatDescription(secondChance ? { type: "dutch" } : game.auctionFormat); intro.appendChild(format); }
+        if (["survivor","collector"].includes(auctionRoundType(game))) showAuctionChallenge(intro,game);
+        else if (auctionRoundType(game) !== "standard") { const format = document.createElement("p"); format.className = "auctionFormatNotice"; format.textContent = auctionFormatDescription(secondChance ? { type: "dutch" } : game.auctionFormat); intro.appendChild(format); }
         if (game.results.length) { const last = game.results[game.results.length - 1], message = document.createElement("p"); message.textContent = last.ownerId ? `Previous sale: ${getAuctionOwnerName(last.ownerId)} won for $${last.price}.` : "Previous photo received no bids."; intro.appendChild(message); }
         const photoDialogue = currentAuctionPhotoDialogue(game);
         if (photoDialogue) { const line = document.createElement("p"); line.className = "auctionDialogue"; line.setAttribute("aria-live", "polite"); line.textContent = `${photoDialogue.name} · the photo: “${photoDialogue.text}”`; intro.appendChild(line); }
@@ -11027,7 +12239,7 @@ function renderBlindAuction() {
             renderDutchAuctionControls(game, controls, available);
         } else if (game.biddingMode === "open" && game.openLot) {
             const lot = game.openLot, actor = lot.order[lot.turnIndex], required = lot.highBid ? lot.highBid + 1 : lot.minimum, status = document.createElement("p"); status.setAttribute("role", "status"); status.textContent = `${lot.highBidder ? `Current bid: $${lot.highBid} by ${getAuctionOwnerName(lot.highBidder)}.` : `Opening bid: $${lot.minimum}.`} ${actor === "john" ? "Your turn." : `${getAuctionOwnerName(actor)} is next.`}`; controls.appendChild(status);
-            const help = document.createElement("small"); help.textContent = `Pass for this ${lotLabel} only. Quick bids place the displayed bid immediately.`; help.className = "auctionBidHelp"; controls.appendChild(help);
+            const help = document.createElement("small"); help.textContent = !lot.order.includes("john") && game.auctionFormat.type === "survivor" ? "John is out. Watch the remaining bidders compete." : `Pass for this ${lotLabel} only. Quick bids place the displayed bid immediately.`; help.className = "auctionBidHelp"; controls.appendChild(help);
             if (lot.events.length) { const last = lot.events[lot.events.length - 1], latest = document.createElement("small"); latest.className = "auctionLatestBid"; latest.textContent = last.action === "bid" ? `Last: ${getAuctionOwnerName(last.id)} bid $${last.amount}.` : last.action === "inspect" ? `Last: ${getAuctionOwnerName(last.id)} inspected card ${last.card}.` : `Last: ${getAuctionOwnerName(last.id)} passed.`; controls.appendChild(latest); }
             if (lot.events.length) { const recent = document.createElement("details"); recent.className = "auctionBidTimeline"; const summary = document.createElement("summary"); summary.textContent = "Recent bidding"; recent.appendChild(summary); lot.events.slice(-5).forEach((event) => { const line = document.createElement("p"); line.textContent = event.action === "bid" ? `${getAuctionOwnerName(event.id)} bid $${event.amount}` : event.action === "inspect" ? `${getAuctionOwnerName(event.id)} inspected card ${event.card} · ${event.clue}` : `${getAuctionOwnerName(event.id)} passed`; recent.appendChild(line); }); intro.appendChild(recent); }
             const index = game.index, turn = lot.turnIndex;
@@ -11036,13 +12248,14 @@ function renderBlindAuction() {
                 [1, 5, 10].forEach((increment) => { const amount = required + increment - 1; const raise = amount - lot.highBid; const button = document.createElement("button"); button.type = "button"; button.className = "adventurePrimary"; button.textContent = `+$${raise} · $${amount}`; button.setAttribute("aria-label", `Bid $${amount} ($${raise} more)`); button.disabled = !available || amount > game.remaining || game.saving; button.addEventListener("click", () => advanceOpenAuctionTurn(amount, index, turn, auctionPacingMode() === -1)); quick.appendChild(button); });
                 const pass = document.createElement("button"); pass.type = "button"; pass.textContent = `Pass on this ${lotLabel}`; pass.disabled = game.saving; pass.addEventListener("click", () => advanceOpenAuctionTurn(0, index, turn, auctionPacingMode() === -1));
                 const manual = document.createElement("details"); manual.className = "auctionManualBid"; const summary = document.createElement("summary"); summary.textContent = "Enter a different bid"; const label = document.createElement("label"); label.textContent = `Your bid ($${required} minimum)`; const bid = document.createElement("input"); bid.type = "number"; bid.min = String(required); bid.max = String(game.remaining); bid.inputMode = "numeric"; bid.value = String(required); bid.disabled = !available || game.remaining < required || game.saving; label.appendChild(bid); const submit = document.createElement("button"); submit.type = "button"; submit.textContent = "Place manual bid"; submit.disabled = !available || game.remaining < required || game.saving; submit.addEventListener("click", () => { const value = Number(bid.value); if (!bid.value.trim() || !Number.isInteger(value) || value < required || value > game.remaining) { alert(`Enter a whole-number bid between ${required} and ${game.remaining}, or pass.`); return; } bid.blur(); advanceOpenAuctionTurn(value, index, turn, auctionPacingMode() === -1); }); manual.append(summary, label, submit); controls.append(quick, pass, manual);
-            } else { const next = document.createElement("button"); next.type = "button"; next.className = "adventurePrimary auctionNextTurn"; const skipMode = auctionPacingMode() === -1;
-                next.textContent = game.saving ? "Saving…" : skipMode ? "Skip to my turn" : "Continue to next turn";
+            } else { const next = document.createElement("button"); next.type = "button"; next.className = "adventurePrimary auctionNextTurn"; const spectator = game.auctionFormat.type === "survivor" && !lot.order.includes("john");
+                const skipMode = auctionPacingMode() === -1;
+                next.textContent = game.saving ? "Saving…" : skipMode ? (spectator ? "Finish lot" : "Skip to my turn") : "Continue to next turn";
                 next.disabled = game.saving;
                 next.addEventListener("click", () => advanceOpenAuctionTurn(null, index, turn, skipMode));
                 controls.appendChild(next);
                 if (!skipMode) {
-                    const skip = document.createElement("button"); skip.type = "button"; skip.textContent = "Skip to my turn"; skip.disabled = game.saving;
+                    const skip = document.createElement("button"); skip.type = "button"; skip.textContent = spectator ? "Finish lot" : "Skip to my turn"; skip.disabled = game.saving;
                     skip.addEventListener("click", () => advanceOpenAuctionTurn(null, index, turn, true));
                     controls.appendChild(skip);
                 } }
@@ -11078,6 +12291,7 @@ function renderBlindAuction() {
         if(newerUI()) page.append(uiRecap(game));
     const johnSpent = game.results.reduce((total, lot) => total + (lot.ownerId === "john" ? lot.price : 0), 0);
         intro.innerHTML = `<h3>Auction results</h3><p>${game.results.length} rounds · John spent $${johnSpent}. Completed sales, balances, and auction stats are saved locally.</p>`;
+        showAuctionChallenge(intro,game);
         const flaming = getAuctionFlamingHearts().filter((heart) => heart.auctionId === game.auctionId);
         if (flaming.length) {
             const link = document.createElement("button"); link.type = "button"; link.textContent = `Open #flaming-heart · ${flaming.length} new`;
@@ -11572,10 +12786,11 @@ function renderHallOfFameChannel() {
     const insights = getImageDraftInsights();
     const entries = getHallOfFameEntries();
     const page = document.createElement("section");
-    page.className = "hallOfFame";
+    page.className = "hallOfFame islandGallery";
     const intro = document.createElement("section");
     intro.className = "hallOfFameIntro";
     intro.innerHTML = "<p class=\"hallOfFameKicker\">LOCAL GALLERY</p><h3>Hall of Fame</h3><p>A focused local gallery for nominated photos. Every curator’s note can also become the default plaque when that image appears in a Museum exhibit.</p>";
+    intro.querySelector(".hallOfFameKicker").textContent = "LOVE ISLAND  ·  ♥  ·  PERMANENT COLLECTION";
     page.appendChild(intro);
     if (entries.length === 0) {
         page.appendChild(emptyPanel("No nominations yet. Open a photo’s actions and choose Nominate for Hall of Fame."));
@@ -18051,13 +19266,13 @@ function editPhotoMessageTags(message, channelId) {
     openPersonalTagEditor({ title: "Photo note tags", tags: message.tags || [], suggestions: knownPhotoTags(), help: "Tags apply to this note and every photo in it. Tags typed in the note itself are kept.", onSave: async (tags) => { const messages = state.messagesByChannel.get(channelId) || [], original = messages.find((item) => item.id === message.id); if (!original) throw new Error("This note is no longer loaded."); const next = { ...original, tags: normalizedPersonalTags([...tags, ...extractTags(original.text || "")]) }; await saveChannelMessage(channelId, next); state.messagesByChannel.set(channelId, messages.map((item) => item.id === message.id ? next : item)); renderMessages(); } });
 }
 async function getAudioCoverStagingChannel(server = getActiveServer()) {
-    if (!server || server.isAdventureServer) throw new Error("Open a regular workspace first.");
+    if (!server || server.isAdventureServer || server.isLanding) throw new Error("Open a regular workspace first.");
     // Serialize structure creation with settings saves: replacing an older
     // structure snapshot while another settings write is pending can lose
     // changes, and repeated taps must not create duplicate staging channels.
     const serverId = server.id;
     const write = auctionChangesQueue.catch(() => {}).then(async () => {
-        const live = state.structure.servers.find((item) => item.id === serverId); if (!live || live.isAdventureServer) throw new Error("The source workspace is no longer available.");
+        const live = state.structure.servers.find((item) => item.id === serverId); if (!live || live.isAdventureServer || live.isLanding) throw new Error("The source workspace is no longer available.");
         const existing = allChannels(live).find((item) => item.isAudioCoverStagingChannel); if (existing) return existing;
         const next = structuredClone(state.structure), nextServer = next.servers.find((item) => item.id === serverId), folder = nextServer?.categories.find((item) => !item.hidden) || nextServer?.categories[0]; if (!folder) throw new Error("Create a folder first.");
         const channel = { id: uniqueId("channel", "audio-cover-staging"), name: "audio-cover-staging", isAudioCoverStagingChannel: true, hidden: false }; folder.channels.push(channel);
@@ -18435,9 +19650,9 @@ function renderSettingsPage(auctionOnly = false) {
     const navigationLabel = document.createElement("label"), navigationToggle = document.createElement("input"); navigationToggle.type = "checkbox"; navigationToggle.checked = state.structure.settings.openViewsAtTop !== false; navigationLabel.append(navigationToggle, document.createTextNode(" Open newly selected views at the top"));
     const navigationHelp = document.createElement("p"); navigationHelp.textContent = "Prevents a new channel or screen from opening halfway down. Turning this off keeps the previous scrolling behavior.";
     navigationToggle.addEventListener("change", async () => { const value = navigationToggle.checked; navigationToggle.disabled = true; try { await saveAuctionChanges({ openViewsAtTop: value }); } catch (error) { console.error("Could not save navigation setting:", error); navigationToggle.checked = !value; alert("Could not save the navigation setting."); } finally { navigationToggle.disabled = false; } }); navigationSection.append(navigationTitle, navigationLabel, navigationHelp); page.appendChild(navigationSection);
-    page.appendChild(renderLocalAudioSettings());
+    const audioSettings = renderLocalAudioSettings();
+    page.appendChild(audioSettings);
     if (!auctionOnly) page.appendChild(renderAppearanceSettings());
-    if (auctionOnly) page.appendChild(renderAuctionPersonalityCreation());
 
     const auctionSettings = document.createElement("section"); auctionSettings.className = "settingsCategory";
     const auctionTitle = document.createElement("h4"); auctionTitle.textContent = "Auction settings";
@@ -18508,7 +19723,48 @@ function renderSettingsPage(auctionOnly = false) {
     resetButton.addEventListener("click", async () => { if (!confirm("Reset auction data in ALL workspaces? This releases ordinary auction photos and keeps heart photos with their owners, resets heart values, clears balances and unfinished auctions, expires pending trades, and starts the updated budget and appraisal rules. Original photos, profiles and completed history remain. Restore from a backup to undo.")) return; resetButton.disabled = true; try { if (await resetAllAuctionData()) { resetButton.textContent = "Auction data reset"; renderChannels(); } } catch (error) { console.error("Could not reset auctions:", error); alert("The reset could not be saved. Auction data was not changed."); } finally { resetButton.disabled = false; } }); resetSection.appendChild(resetButton);
     const nuclear = document.createElement("details"), nuclearTitle = document.createElement("summary"), nuclearHelp = document.createElement("p"); nuclear.className = "auctionNuclearReset"; nuclearTitle.textContent = "Testing: complete auction reset"; nuclearHelp.textContent = "Resets the auction economy, history and settings in every server. Heart photos, their personalities, escrow and heart rewards are retained. Original channel photos, messages, other games and their statistics remain. This cannot be undone without an earlier backup."; const nuclearButton = document.createElement("button"); nuclearButton.type = "button"; nuclearButton.textContent = "Completely reset all auction data…"; nuclearButton.addEventListener("click", async () => { if (!confirm("Permanently reset auction data in EVERY server? Heart photos, their personalities, escrow and heart rewards are retained. Other auction ownership, balances, personalities and auction history are cleared. Original channel photos and non-auction data remain. An earlier backup is required to undo this.")) return; if (prompt('To confirm, type RESET AUCTIONS exactly:') !== "RESET AUCTIONS") return; nuclearButton.disabled = true; let completed = false; try { completed = await nuclearResetAuctionData(); } catch (error) { console.error("Complete auction reset failed:", error); alert(error?.name === "Error" && error.message ? error.message : auctionSaveErrorMessage(error)); } finally { nuclearButton.disabled = false; } if (completed) { try { renderChannels(); if (["auctionSettings", "settings"].includes(state.activeView.type)) renderMessages(); else render(); } catch (error) { console.error("Auction reset completed but page refresh failed:", error); alert("Auction data was reset. Reopen Auction settings to refresh the display."); } } }); nuclear.append(nuclearTitle, nuclearHelp, nuclearButton); resetSection.appendChild(nuclear);
     auctionSettings.append(auctionTitle, ownerLabel, heartZoneLabel, economyFields, economyHelp, economySave, displayFields, displaySave, consignmentSection, personalityHeading, director, resetSection); page.appendChild(auctionSettings);
-    if (auctionOnly) { els.messages.appendChild(page); return; }
+    if (auctionOnly) {
+        const serverId = server.id;
+        intro.replaceChildren(uiNode("h3",server.name + " · Season " + getAuctionSeasonNumber(serverId)),
+            uiNode("p",getSeasonAuctionBidders().length + " personalities playing · " + auctionMoney(auctionSeasonTarget()/100) + " to win"));
+        const nav = uiNode("nav",null,"clubTabs");
+        nav.setAttribute("aria-label","Auction settings");
+        const sections = new Map();
+        function activate(key) {
+            state.auctionPanel = key;
+            for (const [name,{panel,button}] of sections) {
+                panel.hidden = key !== name;
+                button.setAttribute("aria-pressed",String(key === name));
+            }
+        }
+        page.append(nav);
+        function panel(key,title,...nodes) {
+            const panel = uiNode("div",null,"clubPanel");
+            panel.append(...nodes);
+            const button = photoEditorButton(title,()=>activate(key));
+            nav.append(button);
+            page.append(panel);
+            sections.set(key,{panel,button});
+        }
+        const behavior = uiNode("section",null,"settingsCategory");
+        director.open = true;
+        behavior.append(personalityHeading,director);
+        const prefs = uiNode("section",null,"settingsCategory");
+        prefs.append(uiNode("h4","Display & Heart Zone"),ownerLabel,heartZoneLabel,displayFields,displaySave);
+        const advanced = uiNode("section",null,"settingsCategory");
+        advanced.append(resetSection);
+        auctionTitle.textContent = "Cash & consignment";
+        panel("season","Season",renderSeasonSetup(serverId));
+        panel("characters","Character overview",renderCharacterLockers(serverId));
+        panel("create","Create",renderAuctionPersonalityCreation());
+        panel("stamina","Stamina",renderStaminaSettings(serverId));
+        panel("economy","Economy",auctionSettings);
+        panel("behavior","AI & events",behavior);
+        panel("preferences","Preferences",prefs,clubThemeSection,navigationSection,audioSettings,advanced);
+        activate(sections.has(state.auctionPanel) ? state.auctionPanel : "season");
+        els.messages.appendChild(page);
+        return;
+    }
 
     const backup = document.createElement("section");
     backup.className = "settingsCategory";
@@ -22165,6 +23421,7 @@ function renderMessage(message, sourceChannelId = state.activeChannelId, seenCon
         actions.append(pinButton, reactButton, deleteButton);
     }
     if (state.activeView.type === "emoji") actions.prepend(createAuctionSourceButton({ channelId: sourceChannelId, messageId: message.id }, "iconButton"));
+    if (getActiveServer()?.isLanding) actions.replaceChildren(deleteButton);
     header.append(meta, actions);
     article.appendChild(header);
 
@@ -22399,6 +23656,13 @@ function renderAttachments(attachments, message, channelId) {
             const caption = document.createElement("figcaption");
             caption.textContent = attachment.note || `${attachment.name || "Local image"} · ${formatBytes(attachment.size || 0)}`;
 
+            if (getActiveServer()?.isLanding) {
+                figure.title = "Open image";
+                figure.append(image,caption);
+                figure.addEventListener("click",()=>openImageViewer(attachment,image.alt));
+                return figure;
+            }
+
             const noteButton = document.createElement("button");
             noteButton.className = "imageNoteButton";
             noteButton.type = "button";
@@ -22623,12 +23887,8 @@ function openStreamlinedHub() {
             ["Adventure studio", openAdventureStudio, !adventureServer]
         ]),
         addGroup("Play & focus", [
-            ["Channel quiz", () => openView("channelQuiz", "quiz")],
-            ["The Odd Couple", () => openView("oddCouple", "odd-couple")],
-            ["Zoom quiz", () => openView("zoomQuiz", "zoom-quiz")],
-            ["Roulette cards", () => openRouletteCardEditor()],
-            ["Roulette slideshow", () => openView("rouletteSlideshow", "roulette-slideshow")],
-            ["Image draft", () => openView("imageDraft", "image-draft")],
+            ["This or That", () => openView("thisOrThat","this-or-that")],
+            ["Games", () => openView("games","games")],
             ["Focus session", () => openView("focusSession", "focus")],
             [countdownTimer ? "Pause timer" : "Start timer", () => els.chatTimerQuick.click()],
             [metronomeTimer ? "Stop metronome" : "Start metronome", toggleMetronome]
@@ -22743,8 +24003,8 @@ function getEmojiEntries(emoji) {
     return getServerEntries()
         .flatMap((entry) => {
             const { channelId, message } = entry;
-            if (message.reactions?.includes(emoji)) return [entry];
-            const attachments = (message.attachments || []).filter((attachment) => getPhotoReactionEmojis({ channelId, messageId: message.id, attachmentId: attachment.id }, message, false).has(emoji));
+            if (hasChannelReaction(message.reactions,emoji)) return [entry];
+            const attachments = (message.attachments || []).filter((attachment) => hasChannelReaction(getPhotoReactionEmojis({ channelId, messageId: message.id, attachmentId: attachment.id }, message, false),emoji));
             return attachments.length ? [{ ...entry, message: { ...message, attachments } }] : [];
         })
         .sort((a, b) => new Date(a.message.createdAt) - new Date(b.message.createdAt));
@@ -22772,7 +24032,10 @@ function getReactionEmojis() {
     const settings = state.structure.settings, serverId = getActiveServer()?.id;
     const emojis = new Set(getServerEntries().flatMap(({ message }) => message.reactions || []));
     const isLocal = (ref) => getChannelServer(state.relocatedMessages.get(ref.messageId)?.channelId || ref.channelId)?.id === serverId;
-    if ((settings.auctionBlackHearts || []).some((heart) => isLocal(heart.ref))) emojis.add(AUCTION_BLACK_HEART);
+    for (const heart of settings.auctionBlackHearts || []) if (isLocal(heart.ref)) {
+        emojis.add(AUCTION_BLACK_HEART);
+        if (heart.controlReaction) emojis.add(heart.controlReaction);
+    }
     if ((settings.auctionFlamingHearts || []).some((heart) => isLocal(heart.ref))) emojis.add(AUCTION_FLAMING_HEART);
     Object.values(settings.auctionFlamingReactions || {}).forEach(({ ref, emojis: added }) => { if (isLocal(ref)) added.forEach((emoji) => emojis.add(emoji)); });
     return [...emojis];
@@ -22946,6 +24209,7 @@ async function createServer() {
 }
 
 async function createCategory() {
+    if (getActiveServer()?.isLanding) return;
     const server = getActiveServer();
     if (!server) return;
 
@@ -23027,6 +24291,7 @@ async function createChannel() {
 }
 
 async function createChannelInCategory(categoryId) {
+    if (getActiveServer()?.isLanding) return;
     const server = getActiveServer();
     if (!server) return;
 
@@ -23096,7 +24361,7 @@ async function setChannelHidden(categoryId, channelId, hidden) {
 }
 
 async function selectVisibleChannel(server = getActiveServer()) {
-    const channel = allChannels(server).find((item) => !item.hidden && !getChannelCategory(item.id)?.hidden);
+    const channel = firstMainChannel(server);
     state.activeChannelId = channel?.id || null;
     state.activeView = state.activeChannelId
         ? { type: "channel", id: state.activeChannelId }
@@ -23113,6 +24378,7 @@ async function deleteActiveChannel() {
 }
 
 async function deleteChannel(channelId) {
+    if (getChannelServer(channelId)?.isLanding) return;
     const server = getActiveServer();
     if (!server) return;
 
@@ -23168,7 +24434,7 @@ function refreshRenderedPhotoReactions(messageId, channelId, message) {
     els.messages.querySelectorAll("[data-reaction-message-id]").forEach((element) => {
         if (element.dataset.reactionMessageId !== messageId) return;
         const ref = { channelId: element.dataset.reactionChannelId || channelId, messageId, attachmentId: element.dataset.reactionAttachmentId };
-        if (state.activeView.type === "emoji" && !getPhotoReactionEmojis(ref, message).has(state.activeView.id)) element.remove();
+        if (state.activeView.type === "emoji" && !hasChannelReaction(getPhotoReactionEmojis(ref, message),state.activeView.id)) element.remove();
         else renderPhotoReactions(element, ref, message, element.dataset.reactionIncludesPost === "true");
     });
     if (state.activeView.type === "emoji" && !getEmojiEntries(state.activeView.id).some((entry) => entry.message.id === messageId)) {
@@ -25101,11 +26367,11 @@ function uiAlerts() {
     return rows;
 }
 function uiFavorites() {
-    return (uiPrefs().favorites || []).map(id => getChannelById(id)).filter(c => c && !c.hidden && !getChannelCategory(c.id)?.hidden)
+    return (uiPrefs().favorites || []).filter(listedOnMain).map(id => getChannelById(id))
         .map(c => photoEditorButton("# " + c.name, () => openView("channel", c.id)));
 }
 function uiRecentLinks() {
-    return (uiRecent.get(state.activeServerId) || []).filter(v => v.type !== "channel" || getChannelById(v.id) && !getChannelById(v.id).hidden)
+    return (uiRecent.get(state.activeServerId) || []).filter(v => v.type !== "channel" || listedOnMain(v.id))
         .map(v => photoEditorButton(v.label, () => openView(v.type, v.id)));
 }
 function uiHome(alertsOnly = false) {
@@ -25146,7 +26412,7 @@ function uiHeader() {
     const area = document.querySelector(".topActions");
     area.querySelector(".uiMore")?.remove();
     document.body.classList.remove("uiBrowsing");
-    if (!newerUI() || !state.isUnlocked) return;
+    if (!newerUI() || !state.isUnlocked || getActiveServer()?.isLanding) return;
     const more = photoEditorButton("•••", uiMore);
     more.className = "uiMore";
     more.setAttribute("aria-label","More actions");
